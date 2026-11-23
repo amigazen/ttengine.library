@@ -18,4 +18,8 @@ TT_RequestA(request,taglist)(a0,a1)
 TT_FreeRequest(APTR request)(a0)
 TT_ObtainFamilyListA(taglist)(a0)
 TT_FreeFamilyList(list)(a0)
+TT_GetGlyphMetricsA(font,code,out,taglist)(a0,d0,a1,a2)
+TT_GetKerning(font,code1,code2)(a0,d0,d1)
+TT_GetGlyphMapA(font,code,taglist)(a0,d0,a1)
+TT_FreeGlyphMap(map)(a0)
 

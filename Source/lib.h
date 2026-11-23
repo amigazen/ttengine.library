@@ -98,6 +98,27 @@ struct LoadedFont
 	LONG                   lf_Width;
 };
 
+/* AA hot path sizes (used by TTEngineBase and blend helpers). */
+#define TTE_BLEND_LEVELS  32
+#define TTE_BLEND_SLOTS   4
+#define TTE_BUF_POOL      4
+#define TTE_BUF_DEFAULT   (64UL * 64UL * 4UL)
+
+/* Precomputed soft-pixel blend: dst = t[channel][level][bg]. */
+struct TTEBlendTable
+{
+	ULONG key;       /* FG as 0x00RRGGBB */
+	ULONG gamma_cf;
+	UBYTE t[3][TTE_BLEND_LEVELS + 1][256];
+};
+
+struct TTEBufSlot
+{
+	APTR  buf;
+	ULONG size;
+	UBYTE busy;
+};
+
 struct TTEngineBase
 {
 	struct Library             ttb_Lib;
@@ -136,6 +157,11 @@ struct TTEngineBase
 	APTR                       ttb_MemPool;
 	BOOL                       ttb_InitFlag;
 	ULONG                      ttb_DefGamma;          /* default gamma correction coefficent */
+
+	UBYTE                      ttb_BlendLevel[256];
+	UWORD                      ttb_BlendNext;
+	struct TTEBlendTable      *ttb_Blend[TTE_BLEND_SLOTS];
+	struct TTEBufSlot          ttb_BufPool[TTE_BUF_POOL];
 
 	/* debug only */
 
@@ -249,7 +275,13 @@ struct CachedFont
 
 /* Memory cache functions ("lib_cache.c")*/
 
+/* Bold soft-style glyphs are cached with this bit ORed into pixel_mode. */
+#define CB_MODE_BOLD  0x40
+
 struct CachedBitmap *cache_add_bitmap(struct TTEngineBase *ttb, struct CachedSize *cs, FT_GlyphSlot glyph, ULONG index);
+struct CachedBitmap *cache_add_bitmap_copy(struct TTEngineBase *ttb, struct CachedSize *cs,
+	FT_GlyphSlot glyph, ULONG index, char mode, FT_Bitmap *bm,
+	WORD offset_x, WORD offset_y, LONG advance_x, LONG advance_y);
 struct CachedBitmap *cache_find_bitmap(struct TTEngineBase *ttb, struct CachedSize *cs, ULONG index, char mode);
 void cache_flush_bitmap(struct TTEngineBase *ttb, struct CachedBitmap *cb);
 
@@ -331,6 +363,8 @@ struct CrhUData
 /* cliprects hook functions */
 
 void dirblit_bgra32(struct DirBlitData*);
+void dirblit_argb32(struct DirBlitData*);
+void dirblit_rgba32(struct DirBlitData*);
 
 
 /* API functions ("lib.c") */

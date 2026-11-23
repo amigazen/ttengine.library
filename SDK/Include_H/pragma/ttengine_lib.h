@@ -51,5 +51,16 @@
 #pragma tagcall(TTEngineBase, 0x78, TT_ObtainFamilyList(a0))
 #endif /* __STORM__ */
 #pragma amicall(TTEngineBase, 0x7E, TT_FreeFamilyList(a0))
+/*--- functions in V7.4 or higher --- */
+#pragma amicall(TTEngineBase, 0x84, TT_GetGlyphMetricsA(a0,d0,a1,a2))
+#if defined(__STORM__)
+#pragma tagcall(TTEngineBase, 0x84, TT_GetGlyphMetrics(a0,d0,a1,a2))
+#endif /* __STORM__ */
+#pragma amicall(TTEngineBase, 0x8A, TT_GetKerning(a0,d0,d1))
+#pragma amicall(TTEngineBase, 0x90, TT_GetGlyphMapA(a0,d0,a1))
+#if defined(__STORM__)
+#pragma tagcall(TTEngineBase, 0x90, TT_GetGlyphMap(a0,d0,a1))
+#endif /* __STORM__ */
+#pragma amicall(TTEngineBase, 0x96, TT_FreeGlyphMap(a0))
 
 #endif /* PRAGMA_TTENGINE_LIB_H */

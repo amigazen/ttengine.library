@@ -51,5 +51,18 @@
 #pragma tagcall TTEngineBase TT_ObtainFamilyList 78 801
 #endif /* __SASC_60 */
 #pragma libcall TTEngineBase TT_FreeFamilyList 7E 801
+/*--- functions in V7.4 or higher --- */
+/* GetGlyphMetricsA(font,code,out,taglist)=(a0,d0,a1,a2) → mask A90804
+ * (was wrongly A91004 = d0,d1,a1,a2 which hung callers) */
+#pragma libcall TTEngineBase TT_GetGlyphMetricsA 84 A90804
+#if defined(__SASC_60)
+#pragma tagcall TTEngineBase TT_GetGlyphMetrics 84 A90804
+#endif /* __SASC_60 */
+#pragma libcall TTEngineBase TT_GetKerning 8A 10803
+#pragma libcall TTEngineBase TT_GetGlyphMapA 90 90803
+#if defined(__SASC_60)
+#pragma tagcall TTEngineBase TT_GetGlyphMap 90 90803
+#endif /* __SASC_60 */
+#pragma libcall TTEngineBase TT_FreeGlyphMap 96 801
 
 #endif /* PRAGMAS_TTENGINE_PRAGMAS_H */

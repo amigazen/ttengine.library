@@ -98,25 +98,94 @@ struct CachedBitmap *cache_add_bitmap(struct TTEngineBase *ttb, struct CachedSiz
 struct CachedBitmap *cache_find_bitmap(struct TTEngineBase *ttb, struct CachedSize *cs, ULONG index, char mode)
 {
 	USESYSBASE;
-	struct MinNode *n, *res = NULL;
+	struct MinNode *n;
+	struct MinNode *res;
+	struct MinNode *pred;
+	struct MinNode *succ;
+	struct MinNode *head;
 
+	res = NULL;
 	ObtainSemaphore(ttb->ttb_Semaphore);
 
-	for(n = cs->cs_Bitmaps.mlh_Head; n->mln_Succ; n = n->mln_Succ)
+	for (n = cs->cs_Bitmaps.mlh_Head; n->mln_Succ; n = n->mln_Succ)
 	{
-		if (((struct CachedBitmap*)n)->cb_Index == index && ((struct CachedBitmap*)n)->cb_Bitmap.pixel_mode == mode)
+		if (((struct CachedBitmap *)n)->cb_Index == index &&
+		    ((struct CachedBitmap *)n)->cb_Bitmap.pixel_mode == mode)
 		{
-			if (n != (struct MinNode*)cs->cs_Bitmaps.mlh_Head)
+			head = (struct MinNode *)&cs->cs_Bitmaps.mlh_Head;
+			if (n != cs->cs_Bitmaps.mlh_Head)
 			{
-				Remove((struct Node*)n);
-				AddHead((struct List*)&cs->cs_Bitmaps, (struct Node*)n);
+				/* Inline MinList splice: avoid exec Remove/AddHead. */
+				pred = n->mln_Pred;
+				succ = n->mln_Succ;
+				pred->mln_Succ = succ;
+				succ->mln_Pred = pred;
+				n->mln_Succ = cs->cs_Bitmaps.mlh_Head;
+				n->mln_Pred = head;
+				cs->cs_Bitmaps.mlh_Head->mln_Pred = n;
+				cs->cs_Bitmaps.mlh_Head = n;
 			}
 			res = n;
 			break;
 		}
 	}
 	ReleaseSemaphore(ttb->ttb_Semaphore);
-	return (struct CachedBitmap*)res;
+	return (struct CachedBitmap *)res;
+}
+
+//==========================================================================================================================================================
+// cache_add_bitmap_copy() — add a finished bitmap (bold smear uses this)
+//==========================================================================================================================================================
+
+struct CachedBitmap *cache_add_bitmap_copy(struct TTEngineBase *ttb, struct CachedSize *cs,
+	FT_GlyphSlot glyph, ULONG index, char mode, FT_Bitmap *bm,
+	WORD offset_x, WORD offset_y, LONG advance_x, LONG advance_y)
+{
+	USESYSBASE;
+	struct CachedBitmap *cb;
+	ULONG bmsize;
+
+	if (bm == NULL)
+		return NULL;
+	if ((cb = AllocPooled(ttb->ttb_MemPool, sizeof(struct CachedBitmap))) == NULL)
+		return NULL;
+
+	cb->cb_Index = index;
+	cb->cb_AdvanceX = advance_x;
+	cb->cb_AdvanceY = advance_y;
+	cb->cb_OffsetX = offset_x;
+	cb->cb_OffsetY = offset_y;
+	if (glyph != NULL) {
+		cb->cb_LeftBearing = glyph->metrics.horiBearingX;
+		cb->cb_RightBearing = advance_x - glyph->metrics.width - cb->cb_LeftBearing;
+		cb->cb_TopBearing = -glyph->metrics.horiBearingY;
+		cb->cb_BottomBearing = glyph->metrics.height - glyph->metrics.horiBearingY;
+	} else {
+		cb->cb_LeftBearing = 0;
+		cb->cb_RightBearing = 0;
+		cb->cb_TopBearing = 0;
+		cb->cb_BottomBearing = 0;
+	}
+
+	CopyMem(bm, &cb->cb_Bitmap, sizeof(FT_Bitmap));
+	cb->cb_Bitmap.pixel_mode = mode;
+	bmsize = (ULONG)cb->cb_Bitmap.rows * (ULONG)cb->cb_Bitmap.pitch;
+	if (bmsize) {
+		cb->cb_Bitmap.buffer = AllocPooled(ttb->ttb_MemPool, bmsize);
+		if (cb->cb_Bitmap.buffer == NULL) {
+			FreePooled(ttb->ttb_MemPool, cb, sizeof(struct CachedBitmap));
+			return NULL;
+		}
+		CopyMem(bm->buffer, cb->cb_Bitmap.buffer, bmsize);
+	} else
+		cb->cb_Bitmap.buffer = NULL;
+
+	ObtainSemaphore(ttb->ttb_Semaphore);
+	ttb->ttb_MemCacheSize += sizeof(struct CachedBitmap) + bmsize;
+	AddHead((struct List *)&cs->cs_Bitmaps, (struct Node *)cb);
+	ReleaseSemaphore(ttb->ttb_Semaphore);
+	check_cache_size(ttb);
+	return cb;
 }
 
 //==========================================================================================================================================================

@@ -6,9 +6,13 @@ ttengine.library/TT_AllocRequest
 ttengine.library/TT_CloseFont
 ttengine.library/TT_DoneRastPort
 ttengine.library/TT_FreeFamilyList
+ttengine.library/TT_FreeGlyphMap
 ttengine.library/TT_FreePixmap
 ttengine.library/TT_FreeRequest
 ttengine.library/TT_GetAttrsA
+ttengine.library/TT_GetGlyphMapA
+ttengine.library/TT_GetGlyphMetricsA
+ttengine.library/TT_GetKerning
 ttengine.library/TT_GetPixmapA
 ttengine.library/TT_ObtainFamilyListA
 ttengine.library/TT_OpenFontA
@@ -60,6 +64,10 @@ ttengine.library/TT_TextLength
    - easy to use, taglist based API almost identical to graphics.library
      font API.
    - efficient system-wide glyph cache system.
+   - open faces from a path, the font database, or an in-memory SFNT buffer
+     (V7.4).
+   - single-glyph metrics, mono GlyphMap, and pair kerning queries for
+     layout engines and diskfont shims (V7.4).
 
    CACHE SYSTEM
 
@@ -70,7 +78,23 @@ ttengine.library/TT_TextLength
    glyph is loaded and rasterized on the fly. Cache system is totally
    transparent to the library user, so there are no cache functions in the
    library API. Cache uses one single Exec memory pool avoiding memory
-   fragmentation.
+   fragmentation. Unused size caches are flushed when the total exceeds
+   CACHELIMIT from ttengine.database (V7.3).
+
+   HISTORY
+
+   V7.3 (2026-07-14)
+     - SAS/C AmigaOS 3.x / 68020 build path.
+     - Antialiased glyph loads use FT_LOAD_TARGET_NORMAL (not mono target).
+     - Bitmap cache eviction respects CACHELIMIT (flush unused sizes).
+     - Inverse-gamma alphablend: decode to linear, lerp, encode with gamma.
+
+   V7.4 (2026-11)
+     - TT_FontMemory / TT_FontMemorySize / TT_FaceIndex open SFNT from RAM.
+     - TT_GetGlyphMetricsA, TT_GetGlyphMapA / TT_FreeGlyphMap, TT_GetKerning.
+     - TT_SoftStyle_Bolded (cached algorithmic smear bold).
+     - Faster AA path: blend LUT, shared ARGB buffer pool, direct BGRA32 /
+       ARGB32 / RGBA32 framebuffer blit where the RastPort allows it.
 
 ttengine.library/font_database                 ttengine.library/font_database
 
@@ -291,6 +315,34 @@ ttengine.library/TT_TextLength
    SEE ALSO
        TT_ObtainFamilyListA()
 
+ttengine.library/TT_FreeGlyphMap             ttengine.library/TT_FreeGlyphMap
+
+   NAME
+       TT_FreeGlyphMap -- Frees a glyph map from TT_GetGlyphMapA(). (V7.4)
+
+   SYNOPSIS
+       TT_FreeGlyphMap (map)
+                        A0
+
+       VOID TT_FreeGlyphMap (struct TT_GlyphMap*);
+
+   FUNCTION
+       Frees the TT_GlyphMap structure and its bitmap buffer allocated by
+       TT_GetGlyphMapA(). Safe to call with NULL.
+
+   INPUTS
+       map - pointer returned by TT_GetGlyphMapA(), or NULL.
+
+   RESULT
+       none
+
+   NOTES
+
+   BUGS
+
+   SEE ALSO
+       TT_GetGlyphMapA()
+
 ttengine.library/TT_FreePixmap                 ttengine.library/TT_FreePixmap
 
    NAME
@@ -444,12 +496,11 @@ ttengine.library/TT_TextLength
                monospaced.
 
        TT_Gamma (V7.2) - adjustable gamma correction used for antialiasing.
-        	After RGB alphablending gamma correction is applied to resulting
-        	pixel colour according to x' = x ^ 1/gamma, where x is a RGB
-        	component. TT_Gamma is 'gamma' exponent multiplied by 1000 to avoid
-        	messing with floating point numbers. Default TT_Gamma is 2500 (2.5)
-        	which is typical for CRT display. Default gamma exponent can be set
-        	by user in 'ttengine.database' file.
+         From V7.3 partial-coverage pixels are blended in approximate linear
+         light (via inverse gamma), then encoded with x' = x ^ 1/gamma, where
+         x is an RGB component. TT_Gamma is 'gamma' multiplied by 1000.
+         Default is 2500 (2.5), typical for CRT. Default can be set in
+         'ttengine.database'. Gettable with TT_GetAttrs().
 
        NOTE: TT_FontAscender and TT_FontDescender are guarranted to fulfill
        following formula: ascender - descender = font height.
@@ -468,6 +519,147 @@ ttengine.library/TT_TextLength
 
    SEE ALSO
        TT_OpenFontA(), TT_SetAttrsA()
+
+ttengine.library/TT_GetGlyphMapA             ttengine.library/TT_GetGlyphMapA
+
+   NAME
+       TT_GetGlyphMapA -- Obtains a mono bitmap for one glyph. (V7.4)
+
+   SYNOPSIS
+       map = TT_GetGlyphMapA (font, code, taglist)
+                              A0    D0    A1
+
+       struct TT_GlyphMap *TT_GetGlyphMapA (APTR, ULONG, struct TagItem*);
+
+       map = TT_GetGlyphMap (font, code, Tag1, ...)
+
+       struct TT_GlyphMap *TT_GetGlyphMap (APTR, ULONG, ...);
+
+   FUNCTION
+       Rasterizes a single Unicode code point to a 1-bit bitmap suitable for
+       diskfont / bullet-style consumers (e.g. fountain.library). The map is
+       a copy owned by the caller; free it with TT_FreeGlyphMap().
+
+       struct TT_GlyphMap
+       {
+           ULONG  tgg_Size;      /* sizeof(struct TT_GlyphMap) */
+           UWORD  tgg_Width;     /* bitmap width in pixels */
+           UWORD  tgg_Height;    /* bitmap height in pixels */
+           UWORD  tgg_Modulo;    /* bytes per row */
+           WORD   tgg_OffsetX;   /* left bearing / origin X */
+           WORD   tgg_OffsetY;   /* top bearing / origin Y */
+           LONG   tgg_AdvanceX;  /* horizontal advance in pixels */
+           UBYTE *tgg_BitMap;    /* 1-bit packed rows */
+       };
+
+       Optional tags mirror TT_SetAttrs for the local rasterize (encoding,
+       soft style, antialias is forced mono for the map).
+
+   INPUTS
+       font - handle from TT_OpenFontA().
+       code - Unicode code point (not an Amiga charset byte unless you map
+         it yourself; UTF-16 values are typical).
+       taglist - optional attributes, or NULL.
+
+   RESULT
+       map - allocated GlyphMap, or NULL on failure.
+
+   NOTES
+       Prefer TT_GetGlyphMetricsA() when you only need bearings/advance.
+
+   BUGS
+
+   SEE ALSO
+       TT_FreeGlyphMap(), TT_GetGlyphMetricsA(), TT_OpenFontA()
+
+ttengine.library/TT_GetGlyphMetricsA     ttengine.library/TT_GetGlyphMetricsA
+
+   NAME
+       TT_GetGlyphMetricsA -- Glyph bearings and advance without a map. (V7.4)
+
+   SYNOPSIS
+       ok = TT_GetGlyphMetricsA (font, code, out, taglist)
+                                 A0    D0    A1   A2
+
+       BOOL TT_GetGlyphMetricsA (APTR, ULONG, struct TT_GlyphMetrics*,
+         struct TagItem*);
+
+       ok = TT_GetGlyphMetrics (font, code, out, Tag1, ...)
+
+       BOOL TT_GetGlyphMetrics (APTR, ULONG, struct TT_GlyphMetrics*, ...);
+
+   FUNCTION
+       Fills a caller-supplied TT_GlyphMetrics with pixel bearings and
+       advance for one Unicode code point at the font's current size. Does
+       not allocate a bitmap (cheaper than TT_GetGlyphMapA when layout only
+       needs metrics).
+
+       struct TT_GlyphMetrics
+       {
+           ULONG tgm_Size;
+           LONG  tgm_AdvanceX;
+           LONG  tgm_AdvanceY;
+           WORD  tgm_OffsetX;
+           WORD  tgm_OffsetY;
+           LONG  tgm_LeftBearing;
+           LONG  tgm_RightBearing;
+           LONG  tgm_TopBearing;
+           LONG  tgm_BottomBearing;
+       };
+
+       Set tgm_Size to sizeof(struct TT_GlyphMetrics) before the call if you
+       version the structure later; the library writes sizeof on success.
+
+   INPUTS
+       font - handle from TT_OpenFontA().
+       code - Unicode code point.
+       out - pointer to TT_GlyphMetrics to fill.
+       taglist - optional attributes (encoding, soft style, ...), or NULL.
+
+   RESULT
+       ok - TRUE on success, FALSE if font/out is NULL or the glyph could
+         not be rasterized for metrics.
+
+   NOTES
+
+   BUGS
+
+   SEE ALSO
+       TT_GetGlyphMapA(), TT_GetKerning(), TT_OpenFontA()
+
+ttengine.library/TT_GetKerning                 ttengine.library/TT_GetKerning
+
+   NAME
+       TT_GetKerning -- Horizontal kerning between two code points. (V7.4)
+
+   SYNOPSIS
+       delta = TT_GetKerning (font, code1, code2)
+                              A0    D0     D1
+
+       LONG TT_GetKerning (APTR, ULONG, ULONG);
+
+   FUNCTION
+       Returns the horizontal kerning adjustment in pixels for the pair
+       (code1, code2) at the font's current pixel size. Uses FreeType
+       unfitted kerning. Returns 0 if the face has no kerning table, either
+       glyph is missing, or font is NULL.
+
+   INPUTS
+       font - handle from TT_OpenFontA().
+       code1 - first Unicode code point.
+       code2 - second Unicode code point.
+
+   RESULT
+       delta - signed pixel adjustment to add after code1 before code2.
+
+   NOTES
+       TT_Text() already applies kerning for full strings; this call is for
+       external layout engines that place glyphs themselves.
+
+   BUGS
+
+   SEE ALSO
+       TT_GetGlyphMetricsA(), TT_Text(), TT_OpenFontA()
 
 ttengine.library/TT_GetPixmapA                 ttengine.library/TT_GetPixmapA
 
@@ -673,6 +865,14 @@ ttengine.library/TT_TextLength
               TT_FontFile is specified. Useful for opening application
               specific fonts, containing for example musical notes or some
               other kind of symbols. This tag has no default value.
+         TT_FontMemory / TT_FontMemorySize (V7.4) - pointer to an in-memory
+              SFNT (TrueType / OpenType) buffer and its length in bytes.
+              When TT_FontMemory is set, TT_FontFile and the family database
+              are ignored. The buffer must remain valid and unchanged until
+              the last TT_CloseFont() for that face (FreeType memory-face
+              contract). Suitable for webfonts after WOFF→SFNT decode.
+         TT_FaceIndex (V7.4) - face index inside a TrueType Collection
+              (.ttc). Default is 0. Applies to both file and memory opens.
          TT_FamilyTable - NULL-terminated table of pointers to font family
               names from the most desired to the last resort fallback. It is
               intended for easy implementing things like HTML 'FONT FACE'
@@ -692,7 +892,7 @@ ttengine.library/TT_TextLength
               You can use TT_FontWeight_Normal (equal to 400) and
               TT_FontWeight_Bold (equal to 700) shortcuts.
               TT_FontWeight_Normal is the default value.
-         TT_FixedWidth - function checks if the opened font is
+         TT_FontFixedWidth - function checks if the opened font is
               monospaced (fixed width). If it isn't, font is closed and
               TT_OpenFont() returns NULL. Default value for this tag is
               FALSE. (V6.7)
@@ -703,7 +903,8 @@ ttengine.library/TT_TextLength
                  otherwise. This function can fail for four reasons:
                  1. There is no matching face in the database (NOTE: even
                     'default' can fail if not defined in the database!)
-                 2. File not found or malformed.
+                 2. File not found or malformed (or memory SFNT invalid /
+                    TT_FontMemorySize missing).
                  3. Zero font size.
                  4. No memory for requested (too big?) size.
 
@@ -917,6 +1118,9 @@ ttengine.library/TT_TextLength
          TT_SoftStyle_DblOverstriked - boolean tag controlling text
            overstriked double line. Combining it with TT_Overstriked gives
            one thick line.
+         TT_SoftStyle_Bolded (V7.4) - algorithmic smear bold. Gray coverage
+           is widened and cached as one composite glyph; combine with other
+           soft styles via OR.
 
        TT_Foreground - allows for using direct RGB value of foreground color
          instead of RastPort 'A' pen. On LUT screens this tag will be
@@ -929,25 +1133,26 @@ ttengine.library/TT_TextLength
          TT_Background_UseRastPort returns background color control back to
          the RastPort and its 'B' pen.
 
-       TT_Gamma - adjustable gamma correction used for antialiasing. After
-         RGB alphablending gamma correction is applied to resulting pixel
-         colour according to x' = x ^ 1/gamma, where x is a RGB component.
-         TT_Gamma is 'gamma' exponent multiplied by 1000 to avoid messing
-         with floating point numbers. Default TT_Gamma is 2500 (2.5) which
-         is typical for CRT display. Default gamma exponent can be set by
-         user in 'ttengine.database' file.
+       TT_Gamma - adjustable gamma correction used for antialiasing. From
+         V7.3 partial-coverage pixels are blended in approximate linear light
+         (via inverse gamma), then encoded with x' = x ^ 1/gamma. TT_Gamma is
+         'gamma' multiplied by 1000. Default is 2500 (2.5), typical for CRT.
+         Default can be set in 'ttengine.database'.
 
        TT_DiskFontMetrics - changes TTEngine rendering to be diskfont-like.
          In this mode JAM2 filled area extends vertically between
          TT_FontAccentedAscender and TT_FontRealDescender and as such is
-               equal to TT_FontHeight. Also if the     left bearing of the fi
-rst
-               glyph or the right bearing of the last glyph is negative, JAM2
-               fill area is extended to the left or right accordingly. Note
+         equal to TT_FontHeight. Also if the left bearing of the first
+         glyph or the right bearing of the last glyph is negative, JAM2
+         fill area is extended to the left or right accordingly. Note
          however, glyphs higher than TT_FontAccentedAscender or extending
          below TT_FontRealDescender will be clipped. This mode is useful
          especially for text-oriented applications using JAM2 draw mode.
          Defaults to FALSE.
+
+       TT_ForceFixedWidth (V7.2) - when TRUE, glyph advances used for
+         layout/metrics treat the face as fixed-pitch (useful with
+         TT_DiskFontMetrics). Defaults to FALSE.
 
    INPUTS
        rastport - attributes will be set for this RastPort.

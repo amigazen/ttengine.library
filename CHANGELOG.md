@@ -4,6 +4,13 @@ All notable changes to ttengine.library are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [7.4] - 2026-11-23
+
+- Added `TT_FontMemory` / `TT_FontMemorySize` / `TT_FaceIndex` to open an SFNT face from a RAM buffer (caller keeps the buffer until the last `TT_CloseFont`).
+- Added `TT_GetGlyphMetricsA`, `TT_GetGlyphMapA` / `TT_FreeGlyphMap`, and `TT_GetKerning` for single-glyph layout (diskfont / fountain-style consumers).
+- Added `TT_SoftStyle_Bolded` (cached algorithmic smear bold).
+- Faster antialiased path: 32-level blend LUT, shared ARGB render-buffer pool, direct BGRA32 / ARGB32 / RGBA32 framebuffer blit.
+
 ## [7.3] - 2026-07-14
 
 - Added SAS/C build (`Source/smakefile`, `SCOPTIONS`) for AmigaOS 3.x / 68020.

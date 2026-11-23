@@ -5,10 +5,10 @@
 #define __NOLIBBASE__
 
 #define VERSION         7
-#define REVISION        3
+#define REVISION        4
 
-#define COMPDATE        "14.7.2026"
-#define VERS            "7.3"
+#define COMPDATE        "23.11.2026"
+#define VERS            "7.4"
 
 #include <proto/exec.h>
 #include <exec/resident.h>
@@ -17,6 +17,7 @@
 #include "lib.h"
 #include "lib_req.h"
 #include "lib_famlist.h"
+#include "lib_glyph.h"
 
 const UBYTE lib_name[] = "ttengine.library";
 
@@ -114,6 +115,10 @@ APTR FuncTable[] =
   (APTR)tt_FreeRequest,
 	(APTR)tt_ObtainFamilyListA,
 	(APTR)tt_FreeFamilyList,
+	(APTR)tt_GetGlyphMetricsA,
+	(APTR)tt_GetKerning,
+	(APTR)tt_GetGlyphMapA,
+	(APTR)tt_FreeGlyphMap,
   (APTR)-1
 };
 
@@ -230,6 +235,10 @@ static void *main_vectors[] = {
         (void *)_TTEngine_TT_ObtainFamilyListA,
         (void *)_TTEngine_TT_ObtainFamilyList,
         (void *)_TTEngine_TT_FreeFamilyList,
+        (void *)_TTEngine_TT_GetGlyphMetricsA,
+        (void *)_TTEngine_TT_GetKerning,
+        (void *)_TTEngine_TT_GetGlyphMapA,
+        (void *)_TTEngine_TT_FreeGlyphMap,
         (void *)-1
 };
 

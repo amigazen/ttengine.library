@@ -1,4 +1,4 @@
-/* $VER: lib.c 7.3 (14.7.2026) by Grzegorz Kraszewski */
+/* $VER: lib.c 7.4 (23.11.2026) by Grzegorz Kraszewski */
 
 /// preliminary AutoDocs
 /****** ttengine.library/background *****************************************
@@ -396,6 +396,67 @@ void clear_extent(struct RenderEnv *re)
 // get_glyph_bitmap()
 //==========================================================================================================================================================
 
+/* OR gray coverage into a wider buffer shifted by smear (algorithmic bold). */
+static BOOL smear_gray_bitmap(struct TTEngineBase *ttb, FT_Bitmap *src, FT_Bitmap *dst,
+	LONG smear)
+{
+	USESYSBASE;
+	ULONG rows;
+	ULONG width;
+	ULONG pitch;
+	ULONG y;
+	ULONG x;
+	ULONG s;
+	UBYTE *out;
+	UBYTE *in;
+	ULONG bmsize;
+
+	if (src == NULL || dst == NULL || src->buffer == NULL)
+		return FALSE;
+	if (src->pixel_mode != ft_pixel_mode_grays)
+		return FALSE;
+	if (smear < 1)
+		smear = 1;
+
+	rows = src->rows;
+	width = src->width + (ULONG)smear;
+	pitch = width;
+	bmsize = rows * pitch;
+	out = AllocPooled(ttb->ttb_MemPool, bmsize);
+	if (out == NULL)
+		return FALSE;
+	for (y = 0; y < bmsize; y++)
+		out[y] = 0;
+
+	for (y = 0; y < rows; y++) {
+		in = src->buffer + y * (ULONG)src->pitch;
+		for (x = 0; x < src->width; x++) {
+			UBYTE v;
+
+			v = in[x];
+			if (v == 0)
+				continue;
+			for (s = 0; s <= (ULONG)smear; s++) {
+				UBYTE *p;
+
+				p = out + y * pitch + x + s;
+				if (*p < v)
+					*p = v;
+			}
+		}
+	}
+
+	dst->rows = (int)rows;
+	dst->width = (int)width;
+	dst->pitch = (int)pitch;
+	dst->pixel_mode = ft_pixel_mode_grays;
+	dst->num_grays = src->num_grays;
+	dst->palette_mode = 0;
+	dst->buffer = out;
+	dst->palette = NULL;
+	return TRUE;
+}
+
 struct CachedBitmap *get_glyph_bitmap(struct TTEngineBase *ttb, struct RenderEnv *re,
 	ULONG index)
 {
@@ -403,10 +464,17 @@ struct CachedBitmap *get_glyph_bitmap(struct TTEngineBase *ttb, struct RenderEnv
 	struct CachedBitmap *cb;
 	FT_Face face;
 	FT_Int32 load_flags;
+	char mode;
+	BOOL want_bold;
 
 	face = re->re_LoadedFont->lf_Face;
+	want_bold = (re->re_SoftStyle & TT_SoftStyle_Bolded) != 0 &&
+		re->re_BitmapMode == ft_pixel_mode_grays;
+	mode = re->re_BitmapMode;
+	if (want_bold)
+		mode = (char)(re->re_BitmapMode | CB_MODE_BOLD);
 
-	if (!(cb = cache_find_bitmap(ttb, re->re_LoadedFont->lf_CachedSize, index, re->re_BitmapMode)))
+	if (!(cb = cache_find_bitmap(ttb, re->re_LoadedFont->lf_CachedSize, index, mode)))
 	{
 		ObtainSemaphore(&re->re_LoadedFont->lf_Lock);
 
@@ -421,7 +489,35 @@ struct CachedBitmap *get_glyph_bitmap(struct TTEngineBase *ttb, struct RenderEnv
 		{
 			if (!FT_Render_Glyph(face->glyph, re->re_RenderMode))
 			{
-				cb = cache_add_bitmap(ttb, re->re_LoadedFont->lf_CachedSize, face->glyph, index);
+				if (want_bold) {
+					FT_Bitmap smeared;
+					LONG smear;
+
+					smear = 1;
+					if (smear_gray_bitmap(ttb, &face->glyph->bitmap, &smeared, smear)) {
+						cb = cache_add_bitmap_copy(ttb,
+							re->re_LoadedFont->lf_CachedSize,
+							face->glyph, index, mode, &smeared,
+							(WORD)face->glyph->bitmap_left,
+							(WORD)face->glyph->bitmap_top,
+							face->glyph->advance.x + (smear << 6),
+							face->glyph->advance.y);
+						FreePooled(ttb->ttb_MemPool, smeared.buffer,
+							(ULONG)smeared.rows * (ULONG)smeared.pitch);
+					} else {
+						/* Still key as bold so the next hit finds this entry. */
+						cb = cache_add_bitmap_copy(ttb,
+							re->re_LoadedFont->lf_CachedSize,
+							face->glyph, index, mode,
+							&face->glyph->bitmap,
+							(WORD)face->glyph->bitmap_left,
+							(WORD)face->glyph->bitmap_top,
+							face->glyph->advance.x,
+							face->glyph->advance.y);
+					}
+				} else
+					cb = cache_add_bitmap(ttb, re->re_LoadedFont->lf_CachedSize,
+						face->glyph, index);
 			}
 		}
 
@@ -458,7 +554,8 @@ void pixmap_blit(struct CachedBitmap *scb, struct TT_Pixmap *dpm, LONG dx, LONG 
 	dststart = dpm->ttp_Data + dx + dy * dpm->ttp_Width;
 	src = scb->cb_Bitmap.buffer;
 
-	switch (scb->cb_Bitmap.pixel_mode)
+	/* CB_MODE_BOLD is OR'd into pixel_mode for soft-style bold cache keys. */
+	switch (scb->cb_Bitmap.pixel_mode & ~CB_MODE_BOLD)
 	{
 		case ft_pixel_mode_grays:
 			for (yi = min_y; yi < max_y; yi++)
@@ -837,8 +934,13 @@ void render(struct TTEngineBase *ttb, struct RenderEnv *re, APTR str, ULONG coun
 
 		switch (pixfmt)
 		{
-
 			case PIXFMT_BGRA32: blitfunc = dirblit_bgra32; break;
+#ifdef PIXFMT_ARGB32
+			case PIXFMT_ARGB32: blitfunc = dirblit_argb32; break;
+#endif
+#ifdef PIXFMT_RGBA32
+			case PIXFMT_RGBA32: blitfunc = dirblit_rgba32; break;
+#endif
 
       default:
 				if (re->re_Transparency)
@@ -1165,6 +1267,8 @@ struct LoadedFont *fontlist_add(struct TTEngineBase *ttb, STRPTR name)
 
         if ((new_lf = AllocPooled(ttb->ttb_MemPool, sizeof(struct LoadedFont))))
         {
+                new_lf->lf_Face = NULL;
+                new_lf->lf_CachedSize = NULL;
                 new_lf->lf_Name.fn_Text = NULL;
                 new_lf->lf_Family.fn_Text = NULL;
                 new_lf->lf_FullName.fn_Text = NULL;
@@ -1604,6 +1708,23 @@ static struct TTEngineBase *init_resources(struct TTEngineBase *ttb)
 		return NULL;
 	}
 
+	{
+		ULONG i;
+
+		ttb->ttb_BlendNext = 0;
+		for (i = 0; i < TTE_BLEND_SLOTS; i++)
+			ttb->ttb_Blend[i] = NULL;
+		for (i = 0; i < TTE_BUF_POOL; i++) {
+			ttb->ttb_BufPool[i].buf = NULL;
+			ttb->ttb_BufPool[i].size = 0;
+			ttb->ttb_BufPool[i].busy = 0;
+		}
+		/* Quantize 0..255 coverage to 0..32 levels. */
+		for (i = 0; i < 256; i++)
+			ttb->ttb_BlendLevel[i] =
+				(UBYTE)((i * TTE_BLEND_LEVELS + 127) / 255);
+	}
+
 	ttb->ttb_InitFlag = TRUE;
 	return ttb;
 }
@@ -1642,6 +1763,26 @@ static void free_resources(struct TTEngineBase *ttb)
 	#endif
 
 	cache_flush_all(ttb);
+	{
+		ULONG i;
+
+		for (i = 0; i < TTE_BLEND_SLOTS; i++) {
+			if (ttb->ttb_Blend[i] != NULL) {
+				FreePooled(ttb->ttb_MemPool, ttb->ttb_Blend[i],
+					sizeof(struct TTEBlendTable));
+				ttb->ttb_Blend[i] = NULL;
+			}
+		}
+		for (i = 0; i < TTE_BUF_POOL; i++) {
+			if (ttb->ttb_BufPool[i].buf != NULL) {
+				FreePooled(ttb->ttb_MemPool, ttb->ttb_BufPool[i].buf,
+					ttb->ttb_BufPool[i].size);
+				ttb->ttb_BufPool[i].buf = NULL;
+				ttb->ttb_BufPool[i].size = 0;
+				ttb->ttb_BufPool[i].busy = 0;
+			}
+		}
+	}
 	if (ttb->ttb_Semaphore)
 	{
 		Forbid();
@@ -1840,6 +1981,14 @@ __ASM__ long LibReserved(void)
 *              TT_FontFile is specified. Useful for opening application
 *              specific fonts, containing for example musical notes or some
 *              other kind of symbols. This tag has no default value.
+*         TT_FontMemory / TT_FontMemorySize (V7.4) - pointer to an in-memory
+*              SFNT (TrueType / OpenType) buffer and its length in bytes.
+*              When TT_FontMemory is set, TT_FontFile and the family database
+*              are ignored. The buffer must remain valid and unchanged until
+*              the last TT_CloseFont() for that face (FreeType memory-face
+*              contract). Suitable for webfonts after WOFF→SFNT decode.
+*         TT_FaceIndex (V7.4) - face index inside a TrueType Collection
+*              (.ttc). Default is 0. Applies to both file and memory opens.
 *         TT_FamilyTable - NULL-terminated table of pointers to font family
 *              names from the most desired to the last resort fallback. It is
 *              intended for easy implementing things like HTML 'FONT FACE'
@@ -1870,7 +2019,8 @@ __ASM__ long LibReserved(void)
 *                 otherwise. This function can fail for four reasons:
 *                 1. There is no matching face in the database (NOTE: even
 *                    'default' can fail if not defined in the database!)
-*                 2. File not found or malformed.
+*                 2. File not found or malformed (or memory SFNT invalid /
+*                    TT_FontMemorySize missing).
 *                 3. Zero font size.
 *                 4. No memory for requested (too big?) size.
 *
@@ -1912,6 +2062,159 @@ static BOOL set_nonstandard_charmap(FT_Face face)
       }
     return FALSE;
   }
+
+/* Synthetic fontlist / cache key for a RAM SFNT: "#AAAAAAAA/SSSSSSSS/IIIIIIII". */
+static void mem_face_key(STRPTR out, APTR base, ULONG bytes, LONG face_index)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	ULONG v;
+	WORD i;
+	WORD p;
+
+	out[0] = '#';
+	p = 1;
+
+	v = (ULONG)base;
+	for (i = 7; i >= 0; i--)
+	{
+		out[p + i] = hex[v & 15];
+		v >>= 4;
+	}
+	p += 8;
+	out[p++] = '/';
+
+	v = bytes;
+	for (i = 7; i >= 0; i--)
+	{
+		out[p + i] = hex[v & 15];
+		v >>= 4;
+	}
+	p += 8;
+	out[p++] = '/';
+
+	v = (ULONG)face_index;
+	for (i = 7; i >= 0; i--)
+	{
+		out[p + i] = hex[v & 15];
+		v >>= 4;
+	}
+	p += 8;
+	out[p] = '\0';
+}
+
+/* Shared post-FT_New_* setup: names, transform, size, cache, metrics. */
+static BOOL configure_opened_face(struct TTEngineBase *ttb, struct LoadedFont *lf,
+	LONG size, BOOL do_shear, struct TagItem *taglist)
+{
+	USELIB(UtilityBase, IUtility, UtilityIFace);
+	LONG asc;
+	LONG desc;
+	struct CachedFont *cf;
+	struct CachedSize *cs;
+	struct RenderEnv lre;
+
+	cf = NULL;
+	cs = NULL;
+
+	/* Reject proportional faces when the caller demanded fixed width. */
+	if ((GetTagData(TT_FontFixedWidth, FALSE, taglist) != FALSE) &&
+		!FT_IS_FIXED_WIDTH(lf->lf_Face))
+	{
+		return FALSE;
+	}
+
+	font_name_get(ttb, lf, TT_NAME_ID_FONT_FAMILY);
+	font_name_get(ttb, lf, TT_NAME_ID_FONT_SUBFAMILY);
+	font_name_get(ttb, lf, TT_NAME_ID_FULL_NAME);
+
+	if (!lf->lf_Face->charmap)
+		set_nonstandard_charmap(lf->lf_Face);
+
+	if (!lf->lf_Face->charmap)
+		return FALSE;
+
+	/* Soft italic: shear the face and mark the cache key with a leading '/'. */
+	if (do_shear)
+	{
+		FT_Matrix shr;
+
+		shr.xx = 0x00010000;
+		shr.xy = 0x00004242;
+		shr.yx = 0x00000000;
+		shr.yy = 0x00010000;
+		FT_Set_Transform(lf->lf_Face, &shr, NULL);
+		lf->lf_Node.ln_Name[0] = '/';
+	}
+
+	FT_Set_Pixel_Sizes(lf->lf_Face, 0, size);
+
+	if (!(cf = cache_find_font(ttb, lf->lf_Node.ln_Name)))
+		cf = cache_add_font(ttb, lf->lf_Node.ln_Name);
+	if (cf)
+	{
+		if (!(cs = cache_find_size(ttb, cf, size)))
+			cs = cache_add_size(ttb, cf, size);
+	}
+
+	if (cs)
+		lf->lf_CachedSize = cs;
+	cs->cs_Users++;
+
+	lf->lf_DesignHeight = (lf->lf_Face->height * size +
+		lf->lf_Face->units_per_EM - 1) / lf->lf_Face->units_per_EM;
+
+	lf->lf_MaxTop = (lf->lf_Face->bbox.yMax * size +
+		lf->lf_Face->units_per_EM - 1) /
+		lf->lf_Face->units_per_EM;
+
+	lf->lf_MaxBottom = (-lf->lf_Face->bbox.yMin * size +
+		lf->lf_Face->units_per_EM - 1) /
+		lf->lf_Face->units_per_EM;
+
+	asc = (lf->lf_Face->size->metrics.ascender + 0x1F) >> 6;
+	desc = (0x1F - lf->lf_Face->size->metrics.descender) >> 6;
+	lf->lf_Ascender = asc + ((size - (asc + desc)) >> 1);
+	lf->lf_Descender = size - lf->lf_Ascender;
+
+	lf->lf_UnderPos = (lf->lf_Face->underline_position * lf->lf_Face->size->metrics.y_scale >> 22) + 1;
+	lf->lf_UnderThk = lf->lf_Face->underline_thickness * lf->lf_Face->size->metrics.y_scale >> 22;
+	if (lf->lf_UnderThk < 1) lf->lf_UnderThk = 1;
+	if (lf->lf_UnderPos > -1) lf->lf_UnderPos = -1;
+
+	lre.re_TargetRPort = NULL;
+	lre.re_TargetCMap = NULL;
+	lre.re_LoadedFont = lf;
+	lre.re_Antialias = TT_Antialias_Off;
+	lre.re_Encoding = TT_Encoding_ISO8859_1;
+	set_encoding_callback(ttb, &lre);
+	lre.re_Transparency = 0;
+	lre.re_Flags = 0;
+	lre.re_SoftStyle = TT_SoftStyle_None;
+	lre.re_Matrix.xx = 0x00010000;
+	lre.re_Matrix.xy = 0x00000000;
+	lre.re_Matrix.yx = 0x00000000;
+	lre.re_Matrix.yy = 0x00010000;
+	antialias_off(&lre);
+
+	extent_loop(ttb, &lre, "x", 1);
+	lf->lf_StrikePos = ((lre.re_TextExtent.te_Extent.MaxY -
+		lre.re_TextExtent.te_Extent.MinY) >> 1) -
+		lre.re_TextExtent.te_Extent.MaxY;
+
+	extent_loop(ttb, &lre, "MGA", 3);
+	lf->lf_RealAscender = -lre.re_TextExtent.te_Extent.MinY;
+
+	extent_loop(ttb, &lre, "??", 2);
+	lf->lf_AccentedAscender = -lre.re_TextExtent.te_Extent.MinY;
+
+	extent_loop(ttb, &lre, "gpyj_", 5);
+	lf->lf_RealDescender = lre.re_TextExtent.te_Extent.MaxY + 1;
+
+	if (FT_IS_FIXED_WIDTH(lf->lf_Face))
+		lf->lf_Width = lre.re_TextExtent.te_Width / 5;
+
+	return TRUE;
+}
 
 
 struct TTFont *find_best_weight(struct TTFamily *f, LONG weight, LONG style)
@@ -1976,31 +2279,67 @@ __ASM__ __SAVE_DS__ APTR tt_OpenFontA(__REG__(a6, struct TTEngineBase *ttb), __R
   USELIB(DOSBase, IDOS, DOSIFace);
   USELIB(UtilityBase, IUtility, UtilityIFace);
 
-        BOOL success = FALSE, do_shear = FALSE;    /* algorithmic italicizing */
-  UBYTE shr_sign = 0x00;
+  BOOL success;
+  BOOL do_shear;
+  UBYTE shr_sign;
   WORD i;
-        LONG size, weight, style, font_name_length;
-        STRPTR font_file, *family_table, int_font_file = NULL;
-  struct TTFamily *family, *found_family = NULL;
-  struct TTFont *found_font = NULL;
+  LONG size;
+  LONG weight;
+  LONG style;
+  LONG font_name_length;
+  LONG face_index;
+  ULONG font_memory_size;
+  APTR font_memory;
+  STRPTR font_file;
+  STRPTR *family_table;
+  STRPTR int_font_file;
+  STRPTR cache_key;
+  UBYTE mem_key[32];
+  struct TTFamily *family;
+  struct TTFamily *found_family;
+  struct TTFont *found_font;
   BPTR testlock;
-  struct LoadedFont *lf = NULL;
+  struct LoadedFont *lf;
+
+  success = FALSE;
+  do_shear = FALSE;
+  shr_sign = 0x00;
+  int_font_file = NULL;
+  found_family = NULL;
+  found_font = NULL;
+  lf = NULL;
+  font_memory = NULL;
+  font_memory_size = 0;
+  face_index = 0;
+  cache_key = NULL;
 
   LD(kp(""));
-
-  /* determine (maybe some default) font attributes */
 
   family_table = (STRPTR*)GetTagData(TT_FamilyTable, (ULONG)default_family_table, taglist);
   size = GetTagData(TT_FontSize, 14, taglist);
   weight = GetTagData(TT_FontWeight, TT_FontWeight_Normal, taglist);
   style = GetTagData(TT_FontStyle, TT_FontStyle_Regular, taglist);
   font_file = (STRPTR)GetTagData(TT_FontFile, 0, taglist);
+  font_memory = (APTR)GetTagData(TT_FontMemory, 0, taglist);
+  font_memory_size = GetTagData(TT_FontMemorySize, 0, taglist);
+  face_index = GetTagData(TT_FaceIndex, 0, taglist);
 
-  /* If no explicit TT_FontFile is given, search the database */
-
-  if (!font_file)
+  /* Memory SFNT wins over file / database. Caller owns the buffer until Close. */
+  if (font_memory)
   {
-    /* search for matching family (or maybe alias) */
+    if (font_memory_size == 0)
+      return NULL;
+
+    if (style & TT_FontStyle_Italic)
+      do_shear = TRUE;
+
+    mem_face_key(mem_key, font_memory, font_memory_size, face_index);
+    cache_key = mem_key;
+    font_file = NULL;
+  }
+  else if (!font_file)
+  {
+    /* Database search for matching family (or alias). */
 
     for (i = 0; family_table[i]; i++)
     {
@@ -2016,15 +2355,9 @@ __ASM__ __SAVE_DS__ APTR tt_OpenFontA(__REG__(a6, struct TTEngineBase *ttb), __R
       if (found_family) break;
     }
 
-    /* return with failure if no matching family found */
-
     if (!found_family) return FALSE;
 
-    /* replace possible alias with the real thing */
-
     if (found_family->alias) found_family = found_family->alias;
-
-    /* get best matching font (match style and weight) */
 
     if (style == TT_FontStyle_Regular)
     {
@@ -2041,201 +2374,105 @@ __ASM__ __SAVE_DS__ APTR tt_OpenFontA(__REG__(a6, struct TTEngineBase *ttb), __R
       }
     }
 
-    /* return with failure if no matching face found */
-
     if (!found_font) return FALSE;
     font_file = found_font->filepath;
+    cache_key = font_file;
   }
   else
   {
     if (style & TT_FontStyle_Italic) do_shear = TRUE;
+    cache_key = font_file;
   }
 
-        font_name_length = strlen(font_file) + 1;
+  font_name_length = strlen(cache_key) + 1;
 
-        if (int_font_file = AllocPooled(ttb->ttb_MemPool, font_name_length))
+  if ((int_font_file = AllocPooled(ttb->ttb_MemPool, font_name_length)))
+  {
+    strcpy(int_font_file, cache_key);
+
+    /* Soft-italic faces share a leading '/' cache key so they do not collide
+     * with the upright open of the same source. */
+
+    if (do_shear)
+    {
+      shr_sign = *int_font_file;
+      *int_font_file = '/';
+    }
+
+    if ((lf = fontlist_find(ttb, int_font_file, size)))
+    {
+      lf->lf_OpenCnt++;
+      FreePooled(ttb->ttb_MemPool, int_font_file, font_name_length);
+      return lf;
+    }
+
+    if ((lf = fontlist_add(ttb, int_font_file)))
+    {
+      LONG e;
+
+      /* Restore real path for disk opens (memory keys keep the '/'-marked copy
+       * only in lf_Node.ln_Name from fontlist_add). */
+      if (do_shear && font_file)
+        *int_font_file = shr_sign;
+
+      if (found_font)
+      {
+        lf->lf_NoAntialiasMin = found_font->smoothsmall + 1;
+        lf->lf_NoAntialiasMax = found_font->smoothbig - 1;
+      }
+      else
+      {
+        lf->lf_NoAntialiasMin = DEFAULT_NO_ANTIALIAS_MIN;
+        lf->lf_NoAntialiasMax = DEFAULT_NO_ANTIALIAS_MAX;
+      }
+
+      ObtainSemaphore(&lf->lf_Lock);
+      LD(kp1("font $%08lx locked", lf));
+
+      if (font_memory)
+      {
+        e = FT_New_Memory_Face(ttb->ttb_FTLib,
+          (const FT_Byte *)font_memory,
+          (FT_Long)font_memory_size,
+          face_index,
+          &lf->lf_Face);
+        if (!e)
+          success = configure_opened_face(ttb, lf, size, do_shear, taglist);
+      }
+      else
+      {
+        /* Disk path: require the file, then open by pathname. */
+        if ((testlock = Lock(int_font_file, ACCESS_READ)))
         {
-                strcpy(int_font_file, font_file);
-
-                /* do nothing if an application opens already opened font */
-                /* from the same file and with the same size */
-
-                if (do_shear)                 /* make sure library does not return regular */
-                {                             /* face opened previously if soft italic is requested */
-                        shr_sign = *int_font_file;  /* if soft italic was opened before it will be returned */
-                        *int_font_file = '/';
-                }
-
-                if ((lf = fontlist_find(ttb, int_font_file, size)))
-                {
-                        lf->lf_OpenCnt++;
-                        return lf;
-                }
-
-          /* Font has not been loaded, add it into the list */
-
-                if ((lf = fontlist_add(ttb, int_font_file)))
-          {
-                        if (do_shear) *int_font_file = shr_sign;
-
-            /* setup antialias configuration */
-
-            if (found_font)
-            {
-              lf->lf_NoAntialiasMin = found_font->smoothsmall + 1;
-              lf->lf_NoAntialiasMax = found_font->smoothbig - 1;
-            }
-            else
-            {
-              lf->lf_NoAntialiasMin = DEFAULT_NO_ANTIALIAS_MIN;
-              lf->lf_NoAntialiasMax = DEFAULT_NO_ANTIALIAS_MAX;
-            }
-
-            /* check font file existence */
-
-                        if ((testlock = Lock(int_font_file, ACCESS_READ)))
-            {
-              LONG e;
-
-              /* font file found, Tank, load us up :-) */
-
-              ObtainSemaphore(&lf->lf_Lock);
-              LD(kp1("font $%08lx locked", lf));
-                                
-                                if (!(e = FT_New_Face(ttb->ttb_FTLib, int_font_file, 0, &lf->lf_Face)))
-              {
-                LONG asc, desc;
-                struct CachedFont *cf = NULL;
-                struct CachedSize *cs = NULL;
-
-                                        /* Check if font is monospaced. If not, and TT_FixedWidth is set */
-                                        /* to TRUE, reject the font. */
-
-                                        if ((GetTagData(TT_FontFixedWidth, FALSE, taglist) == FALSE) ||
-                                                (FT_IS_FIXED_WIDTH(lf->lf_Face)))
-                                        {
-
-                                                font_name_get(ttb, lf, TT_NAME_ID_FONT_FAMILY);
-                                                font_name_get(ttb, lf, TT_NAME_ID_FONT_SUBFAMILY);
-                                                font_name_get(ttb, lf, TT_NAME_ID_FULL_NAME);
-
-                                                /* check for non-standard character maps */
-
-                                                if (!lf->lf_Face->charmap) set_nonstandard_charmap(lf->lf_Face);
-
-                                                if (lf->lf_Face->charmap)
-                                                {
-                                                        struct RenderEnv lre;
-
-                                                        /* Apply transform matrix if algorithmic italicizing is requested. Also change the first letter */
-                                                        /* to '/' to distinct from regular form                                                         */
-
-                                                        if (do_shear)
-                                                        {
-                                                                FT_Matrix shr = {0x00010000, 0x00004242, 0x00000000, 0x00010000};
-
-                                                                FT_Set_Transform(lf->lf_Face, &shr, NULL);
-                                                                lf->lf_Node.ln_Name[0] = '/';
-                                                        }
-
-                                                        /* compute correct pixel size for given height */
-
-                                                        FT_Set_Pixel_Sizes(lf->lf_Face, 0, size);
-
-                                                        /* Find or create bitmap cache. Cache should not be globally */
-                                                        /* visible for transformed fonts */
-
-                                                        if (!(cf = cache_find_font(ttb, lf->lf_Node.ln_Name)))
-                                                                cf = cache_add_font(ttb, lf->lf_Node.ln_Name);
-                                                        if (cf)
-                                                        {
-                                                                if (!(cs = cache_find_size(ttb, cf, size)))
-                                                                        cs = cache_add_size(ttb, cf, size);
-                                                        }
-
-                                                        if (cs) lf->lf_CachedSize = cs;
-                                                        cs->cs_Users++;
-
-                                                        /* global metrics calculation */
-
-                                                        lf->lf_DesignHeight = (lf->lf_Face->height * size +
-                                                                lf->lf_Face->units_per_EM - 1) / lf->lf_Face->units_per_EM;
-
-                                                        lf->lf_MaxTop = (lf->lf_Face->bbox.yMax * size +
-                                                                lf->lf_Face->units_per_EM - 1) /
-                                                                lf->lf_Face->units_per_EM;
-
-                                                        lf->lf_MaxBottom = (-lf->lf_Face->bbox.yMin * size +
-                                                                lf->lf_Face->units_per_EM - 1) /
-                                                                lf->lf_Face->units_per_EM;
-
-                                                        asc = (lf->lf_Face->size->metrics.ascender + 0x1F) >> 6;
-                                                        desc = (0x1F - lf->lf_Face->size->metrics.descender) >> 6;
-                                                        lf->lf_Ascender = asc + ((size - (asc + desc)) >> 1);
-                                                        lf->lf_Descender = size - lf->lf_Ascender;
-
-                                                        /* underline position and thickness */
-
-                                                        lf->lf_UnderPos = (lf->lf_Face->underline_position * lf->lf_Face->size->metrics.y_scale >> 22) + 1;
-                                                        lf->lf_UnderThk = lf->lf_Face->underline_thickness * lf->lf_Face->size->metrics.y_scale >> 22;
-                                                        if (lf->lf_UnderThk < 1) lf->lf_UnderThk = 1;
-                                                        if (lf->lf_UnderPos > -1) lf->lf_UnderPos = -1;
-
-                                                        /* strikethrough position */
-
-                                                        lre.re_TargetRPort = NULL;
-                                                        lre.re_TargetCMap = NULL;
-                                                        lre.re_LoadedFont = lf;
-                                                        lre.re_Antialias = TT_Antialias_Off;
-                                                        lre.re_Encoding = TT_Encoding_ISO8859_1;
-                                                        set_encoding_callback(ttb, &lre);
-                                                        lre.re_Transparency = 0;
-                                                        lre.re_Flags = 0;
-                                                        lre.re_SoftStyle = TT_SoftStyle_None;
-                                                        lre.re_Matrix.xx = 0x00010000;
-                                                        lre.re_Matrix.xy = 0x00000000;
-                                                        lre.re_Matrix.yx = 0x00000000;
-                                                        lre.re_Matrix.yy = 0x00010000;
-                                                        antialias_off(&lre);
-
-                                                        extent_loop(ttb, &lre, "x", 1);
-                                                        lf->lf_StrikePos = ((lre.re_TextExtent.te_Extent.MaxY -
-                                                                lre.re_TextExtent.te_Extent.MinY) >> 1) -
-                                                                lre.re_TextExtent.te_Extent.MaxY;
-
-                                                        extent_loop(ttb, &lre, "MGA", 3);
-                                                        lf->lf_RealAscender = -lre.re_TextExtent.te_Extent.MinY;
-
-                                                        extent_loop(ttb, &lre, "??", 2);
-                                                        lf->lf_AccentedAscender = -lre.re_TextExtent.te_Extent.MinY;
-
-                                                        extent_loop(ttb, &lre, "gpyj_", 5);
-                                                        lf->lf_RealDescender = lre.re_TextExtent.te_Extent.MaxY + 1;
-
-                                                        /* calculate width for fixedwidth fonts */
-
-                                                        if (FT_IS_FIXED_WIDTH(lf->lf_Face))
-                                                        {
-                                                                lf->lf_Width = lre.re_TextExtent.te_Width / 5;
-                                                        }
-
-                                                        success = TRUE;
-                                                }
-                                        }
-              }
-
-              ReleaseSemaphore(&lf->lf_Lock);
-              UnLock(testlock);
-            }
-                }
-                FreePooled(ttb->ttb_MemPool, int_font_file, font_name_length);
-  }
-        if (success) lf->lf_OpenCnt++;
-        else
-        {
-                fontlist_remove(ttb, lf);
-                lf = NULL;
+          e = FT_New_Face(ttb->ttb_FTLib, int_font_file, face_index, &lf->lf_Face);
+          if (!e)
+            success = configure_opened_face(ttb, lf, size, do_shear, taglist);
+          UnLock(testlock);
         }
+      }
+
+      ReleaseSemaphore(&lf->lf_Lock);
+    }
+    FreePooled(ttb->ttb_MemPool, int_font_file, font_name_length);
+  }
+
+  if (success)
+    lf->lf_OpenCnt++;
+  else if (lf)
+  {
+    if (lf->lf_CachedSize)
+    {
+      lf->lf_CachedSize->cs_Users--;
+      lf->lf_CachedSize = NULL;
+    }
+    if (lf->lf_Face)
+    {
+      FT_Done_Face(lf->lf_Face);
+      lf->lf_Face = NULL;
+    }
+    fontlist_remove(ttb, lf);
+    lf = NULL;
+  }
   return lf;
 }
 
@@ -2648,6 +2885,7 @@ __ASM__ __SAVE_DS__ void tt_Text(__REG__(a6, struct TTEngineBase *ttb), __REG__(
 *         TT_SoftStyle_DblOverstriked - boolean tag controlling text
 *           overstriked double line. Combining it with TT_Overstriked gives
 *           one thick line.
+*         TT_SoftStyle_Bolded (V7.4) - algorithmic smear bold (cached).
 *
 *       TT_Foreground - allows for using direct RGB value of foreground color
 *         instead of RastPort 'A' pen. On LUT screens this tag will be
@@ -2660,22 +2898,25 @@ __ASM__ __SAVE_DS__ void tt_Text(__REG__(a6, struct TTEngineBase *ttb), __REG__(
 *         TT_Background_UseRastPort returns background color control back to
 *         the RastPort and its 'B' pen.
 *
-*       TT_Gamma - adjustable gamma correction used for antialiasing. Partial
-*         coverage pixels are blended in approximate linear light (via inverse
-*         gamma), then encoded with x' = x ^ 1/gamma. TT_Gamma is 'gamma'
-*         multiplied by 1000. Default is 2500 (2.5), typical for CRT. Default
-*         can be set in 'ttengine.database'.
+*       TT_Gamma - adjustable gamma correction used for antialiasing. From
+*         V7.3 partial-coverage pixels are blended in approximate linear light
+*         (via inverse gamma), then encoded with x' = x ^ 1/gamma. TT_Gamma is
+*         'gamma' multiplied by 1000. Default is 2500 (2.5), typical for CRT.
+*         Default can be set in 'ttengine.database'.
 *
 *       TT_DiskFontMetrics - changes TTEngine rendering to be diskfont-like.
 *         In this mode JAM2 filled area extends vertically between
 *         TT_FontAccentedAscender and TT_FontRealDescender and as such is
-*               equal to TT_FontHeight. Also if the     left bearing of the first
-*               glyph or the right bearing of the last glyph is negative, JAM2
-*               fill area is extended to the left or right accordingly. Note
+*         equal to TT_FontHeight. Also if the left bearing of the first
+*         glyph or the right bearing of the last glyph is negative, JAM2
+*         fill area is extended to the left or right accordingly. Note
 *         however, glyphs higher than TT_FontAccentedAscender or extending
 *         below TT_FontRealDescender will be clipped. This mode is useful
 *         especially for text-oriented applications using JAM2 draw mode.
 *         Defaults to FALSE.
+*
+*       TT_ForceFixedWidth (V7.2) - when TRUE, advances used for layout treat
+*         the face as fixed-pitch. Defaults to FALSE.
 *
 *   INPUTS
 *       rastport - attributes will be set for this RastPort.

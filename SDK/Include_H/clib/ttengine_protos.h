@@ -52,6 +52,13 @@ void TT_FreeRequest(APTR request);
 STRPTR *TT_ObtainFamilyListA(struct TagItem *taglist);
 STRPTR *TT_ObtainFamilyList(Tag firstTag, ...);
 void TT_FreeFamilyList(STRPTR *list);
+/*--- functions in V7.4 or higher ---*/
+BOOL TT_GetGlyphMetricsA(APTR font, ULONG code, struct TT_GlyphMetrics *out, struct TagItem *taglist);
+BOOL TT_GetGlyphMetrics(APTR font, ULONG code, struct TT_GlyphMetrics *out, ...);
+LONG TT_GetKerning(APTR font, ULONG code1, ULONG code2);
+struct TT_GlyphMap *TT_GetGlyphMapA(APTR font, ULONG code, struct TagItem *taglist);
+struct TT_GlyphMap *TT_GetGlyphMap(APTR font, ULONG code, ...);
+void TT_FreeGlyphMap(struct TT_GlyphMap *map);
 
 #ifdef __cplusplus
 }

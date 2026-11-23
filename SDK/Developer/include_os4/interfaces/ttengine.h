@@ -57,6 +57,10 @@ struct TTEngineIFace
 	STRPTR * APICALL (*TT_ObtainFamilyListA)(struct TTEngineIFace *Self, struct TagItem * taglist);
 	STRPTR * APICALL (*TT_ObtainFamilyList)(struct TTEngineIFace *Self, ...);
 	VOID APICALL (*TT_FreeFamilyList)(struct TTEngineIFace *Self, STRPTR * list);
+	BOOL APICALL (*TT_GetGlyphMetricsA)(struct TTEngineIFace *Self, APTR font, ULONG code, struct TT_GlyphMetrics *out, struct TagItem *taglist);
+	LONG APICALL (*TT_GetKerning)(struct TTEngineIFace *Self, APTR font, ULONG code1, ULONG code2);
+	struct TT_GlyphMap * APICALL (*TT_GetGlyphMapA)(struct TTEngineIFace *Self, APTR font, ULONG code, struct TagItem *taglist);
+	VOID APICALL (*TT_FreeGlyphMap)(struct TTEngineIFace *Self, struct TT_GlyphMap *map);
 };
 
 #endif /* TTENGINE_INTERFACE_DEF_H */

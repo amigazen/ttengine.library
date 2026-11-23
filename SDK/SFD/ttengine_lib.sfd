@@ -41,4 +41,13 @@ STRPTR *TT_ObtainFamilyListA(struct TagItem *taglist) (a0)
 ==varargs
 STRPTR *TT_ObtainFamilyList(...) (a0)
 VOID TT_FreeFamilyList(STRPTR *list) (a0)
+==version 7.4
+BOOL TT_GetGlyphMetricsA(APTR font, ULONG code, struct TT_GlyphMetrics *out, struct TagItem *taglist) (a0,d0,a1,a2)
+==varargs
+BOOL TT_GetGlyphMetrics(APTR font, ULONG code, struct TT_GlyphMetrics *out, ...) (a0,d0,a1,a2)
+LONG TT_GetKerning(APTR font, ULONG code1, ULONG code2) (a0,d0,d1)
+struct TT_GlyphMap *TT_GetGlyphMapA(APTR font, ULONG code, struct TagItem *taglist) (a0,d0,a1)
+==varargs
+struct TT_GlyphMap *TT_GetGlyphMap(APTR font, ULONG code, ...) (a0,d0,a1)
+VOID TT_FreeGlyphMap(struct TT_GlyphMap *map) (a0)
 ==end

@@ -277,6 +277,61 @@ static VOID stub_TT_FreeFamilyListPPC(ULONG *regarray)
 }
 struct EmuTrap stub_TT_FreeFamilyList = { TRAPINST, TRAPTYPE, (ULONG (*)(ULONG *))stub_TT_FreeFamilyListPPC };
 
+static BOOL stub_TT_GetGlyphMetricsAPPC(ULONG *regarray)
+{
+        struct Library *Base = (struct Library *) regarray[REG68K_A6/4];
+        struct ExtendedLibrary *ExtLib = (struct ExtendedLibrary *) ((ULONG)Base + Base->lib_PosSize);
+        struct TTEngineIFace *Self = (struct TTEngineIFace *) ExtLib->MainIFace;
+
+        return Self->TT_GetGlyphMetricsA(
+                (APTR)regarray[8],
+                (ULONG)regarray[0],
+                (struct TT_GlyphMetrics *)regarray[9],
+                (struct TagItem *)regarray[10]
+        );
+}
+struct EmuTrap stub_TT_GetGlyphMetricsA = { TRAPINST, TRAPTYPE, (ULONG (*)(ULONG *))stub_TT_GetGlyphMetricsAPPC };
+
+static LONG stub_TT_GetKerningPPC(ULONG *regarray)
+{
+        struct Library *Base = (struct Library *) regarray[REG68K_A6/4];
+        struct ExtendedLibrary *ExtLib = (struct ExtendedLibrary *) ((ULONG)Base + Base->lib_PosSize);
+        struct TTEngineIFace *Self = (struct TTEngineIFace *) ExtLib->MainIFace;
+
+        return Self->TT_GetKerning(
+                (APTR)regarray[8],
+                (ULONG)regarray[0],
+                (ULONG)regarray[1]
+        );
+}
+struct EmuTrap stub_TT_GetKerning = { TRAPINST, TRAPTYPE, (ULONG (*)(ULONG *))stub_TT_GetKerningPPC };
+
+static struct TT_GlyphMap * stub_TT_GetGlyphMapAPPC(ULONG *regarray)
+{
+        struct Library *Base = (struct Library *) regarray[REG68K_A6/4];
+        struct ExtendedLibrary *ExtLib = (struct ExtendedLibrary *) ((ULONG)Base + Base->lib_PosSize);
+        struct TTEngineIFace *Self = (struct TTEngineIFace *) ExtLib->MainIFace;
+
+        return Self->TT_GetGlyphMapA(
+                (APTR)regarray[8],
+                (ULONG)regarray[0],
+                (struct TagItem *)regarray[9]
+        );
+}
+struct EmuTrap stub_TT_GetGlyphMapA = { TRAPINST, TRAPTYPE, (ULONG (*)(ULONG *))stub_TT_GetGlyphMapAPPC };
+
+static VOID stub_TT_FreeGlyphMapPPC(ULONG *regarray)
+{
+        struct Library *Base = (struct Library *) regarray[REG68K_A6/4];
+        struct ExtendedLibrary *ExtLib = (struct ExtendedLibrary *) ((ULONG)Base + Base->lib_PosSize);
+        struct TTEngineIFace *Self = (struct TTEngineIFace *) ExtLib->MainIFace;
+
+        Self->TT_FreeGlyphMap(
+                (struct TT_GlyphMap *)regarray[8]
+        );
+}
+struct EmuTrap stub_TT_FreeGlyphMap = { TRAPINST, TRAPTYPE, (ULONG (*)(ULONG *))stub_TT_FreeGlyphMapPPC };
+
 ULONG VecTable68K[] = {
         (ULONG)&stub_Open,
         (ULONG)&stub_Close,
@@ -299,5 +354,9 @@ ULONG VecTable68K[] = {
         (ULONG)&stub_TT_FreeRequest,
         (ULONG)&stub_TT_ObtainFamilyListA,
         (ULONG)&stub_TT_FreeFamilyList,
+        (ULONG)&stub_TT_GetGlyphMetricsA,
+        (ULONG)&stub_TT_GetKerning,
+        (ULONG)&stub_TT_GetGlyphMapA,
+        (ULONG)&stub_TT_FreeGlyphMap,
         (ULONG)-1
 };

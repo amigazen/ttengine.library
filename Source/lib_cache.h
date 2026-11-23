@@ -6,7 +6,11 @@
 
 struct CachedBitmap *cache_add_bitmap(struct TTEngineBase *ttb, struct CachedSize *cs,
   FT_GlyphSlot glyph, ULONG index);
-struct CachedBitmap *cache_find_bitmap(struct CachedSize *cs, ULONG index, char mode);
+struct CachedBitmap *cache_add_bitmap_copy(struct TTEngineBase *ttb, struct CachedSize *cs,
+  FT_GlyphSlot glyph, ULONG index, char mode, FT_Bitmap *bm,
+  WORD offset_x, WORD offset_y, LONG advance_x, LONG advance_y);
+struct CachedBitmap *cache_find_bitmap(struct TTEngineBase *ttb, struct CachedSize *cs,
+  ULONG index, char mode);
 void cache_flush_bitmap(struct TTEngineBase *ttb, struct CachedBitmap *cb);
 
 struct CachedSize *cache_add_size(struct TTEngineBase *ttb, struct CachedFont *cf, UWORD size);

@@ -6,7 +6,7 @@ STRIP = m68k-amigaos-strip
 
 FT2_INCLUDE = ft2_include/
 FTOBJS = ftbase.o sfnt.o smooth.o raster.o truetype.o ftinit.o ftsystem.o ftglyph.o
-TTOBJS = lib_header.o lib.o lib_cache.o lib_blend.o lib_req.o kprintf.o isotables.o getnextchar.o lib_famlist.o
+TTOBJS = lib_header.o lib.o lib_cache.o lib_blend.o lib_req.o kprintf.o isotables.o getnextchar.o lib_famlist.o lib_glyph.o
 CRHOBJS = crhook_bgra32.o
 
 lib: lib.db
@@ -26,6 +26,8 @@ lib_blend.o: lib_blend.c lib.h
 lib_req.o: lib_req.c lib_req.h
 
 lib_famlist.o: lib_famlist.c lib_famlist.h
+
+lib_glyph.o: lib_glyph.c lib.h lib_glyph.h
 
 getnextchar.o: getnextchar.c getnextchar.h lib.h
 

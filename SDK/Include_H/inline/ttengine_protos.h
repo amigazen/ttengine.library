@@ -93,5 +93,27 @@ STRPTR *__TT_ObtainFamilyList(__reg("a6") void *, ...)="\tmove.l\ta0,-(a7)\n\tle
 void __TT_FreeFamilyList(__reg("a6") void *, __reg("a0") STRPTR *list)="\tjsr\t-126(a6)";
 #define TT_FreeFamilyList(list) __TT_FreeFamilyList(TTEngineBase, (list))
 
+/*--- functions in V7.4 or higher --- */
+BOOL __TT_GetGlyphMetricsA(__reg("a6") void *, __reg("a0") APTR font, __reg("d0") ULONG code, __reg("a1") struct TT_GlyphMetrics *out, __reg("a2") struct TagItem *taglist)="\tjsr\t-132(a6)";
+#define TT_GetGlyphMetricsA(font, code, out, taglist) __TT_GetGlyphMetricsA(TTEngineBase, (font), (code), (out), (taglist))
+
+#if !defined(NO_INLINE_STDARG) && (__STDC__ == 1L) && (__STDC_VERSION__ >= 199901L)
+BOOL __TT_GetGlyphMetrics(__reg("a6") void *, __reg("a0") APTR font, __reg("d0") ULONG code, __reg("a1") struct TT_GlyphMetrics *out, ...)="\tmove.l\ta2,-(a7)\n\tlea\t4(a7),a2\n\tjsr\t-132(a6)\n\tmovea.l\t(a7)+,a2";
+#define TT_GetGlyphMetrics(...) __TT_GetGlyphMetrics(TTEngineBase, __VA_ARGS__)
+#endif
+
+LONG __TT_GetKerning(__reg("a6") void *, __reg("a0") APTR font, __reg("d0") ULONG code1, __reg("d1") ULONG code2)="\tjsr\t-138(a6)";
+#define TT_GetKerning(font, code1, code2) __TT_GetKerning(TTEngineBase, (font), (code1), (code2))
+
+struct TT_GlyphMap *__TT_GetGlyphMapA(__reg("a6") void *, __reg("a0") APTR font, __reg("d0") ULONG code, __reg("a1") struct TagItem *taglist)="\tjsr\t-144(a6)";
+#define TT_GetGlyphMapA(font, code, taglist) __TT_GetGlyphMapA(TTEngineBase, (font), (code), (taglist))
+
+#if !defined(NO_INLINE_STDARG) && (__STDC__ == 1L) && (__STDC_VERSION__ >= 199901L)
+struct TT_GlyphMap *__TT_GetGlyphMap(__reg("a6") void *, __reg("a0") APTR font, __reg("d0") ULONG code, ...)="\tmove.l\ta1,-(a7)\n\tlea\t4(a7),a1\n\tjsr\t-144(a6)\n\tmovea.l\t(a7)+,a1";
+#define TT_GetGlyphMap(...) __TT_GetGlyphMap(TTEngineBase, __VA_ARGS__)
+#endif
+
+void __TT_FreeGlyphMap(__reg("a6") void *, __reg("a0") struct TT_GlyphMap *map)="\tjsr\t-150(a6)";
+#define TT_FreeGlyphMap(map) __TT_FreeGlyphMap(TTEngineBase, (map))
 
 #endif /* INLINE_TTENGINE_PROTOS_H */

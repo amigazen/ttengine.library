@@ -396,10 +396,11 @@ static void test_null_safety(void)
 static void test_open_failures(void)
 {
 	APTR font;
-	struct TagItem tags[4];
+	UBYTE junk[16];
+	struct TagItem tags[5];
 
 	suite_begin("TT_OpenFontA failure paths",
-		"Zero size and missing file must return NULL",
+		"Zero size, missing file, and bad memory SFNT must return NULL",
 		"TT_OpenFontA, TT_CloseFont");
 
 	tags[0].ti_Tag = TT_FontFile;
@@ -418,6 +419,31 @@ static void test_open_failures(void)
 	tags[1].ti_Data = 0;
 	font = TT_OpenFontA(tags);
 	expect_ptr_null("FontSize 0", font);
+	TT_CloseFont(font);
+
+	/* Memory open without size must fail immediately. */
+	tags[0].ti_Tag = TT_FontMemory;
+	tags[0].ti_Data = (ULONG)junk;
+	tags[1].ti_Tag = TT_FontSize;
+	tags[1].ti_Data = 18;
+	tags[2].ti_Tag = TAG_DONE;
+	tags[2].ti_Data = 0;
+	font = TT_OpenFontA(tags);
+	expect_ptr_null("FontMemory without size", font);
+	TT_CloseFont(font);
+
+	/* Non-SFNT bytes with an explicit size must fail inside FreeType. */
+	junk[0] = 0;
+	tags[0].ti_Tag = TT_FontMemory;
+	tags[0].ti_Data = (ULONG)junk;
+	tags[1].ti_Tag = TT_FontMemorySize;
+	tags[1].ti_Data = sizeof(junk);
+	tags[2].ti_Tag = TT_FontSize;
+	tags[2].ti_Data = 18;
+	tags[3].ti_Tag = TAG_DONE;
+	tags[3].ti_Data = 0;
+	font = TT_OpenFontA(tags);
+	expect_ptr_null("invalid memory SFNT", font);
 	TT_CloseFont(font);
 
 	suite_end();

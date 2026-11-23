@@ -64,6 +64,7 @@ TTOBJS = \
 	isotables.o \
 	getnextchar.o \
 	lib_famlist.o \
+	lib_glyph.o \
 	crhook_bgra32.o
 
 # FreeType 2.1.3 amalgam objects (same as makefile.m68k-amigaos FTOBJS).
@@ -119,6 +120,9 @@ lib_req.o: lib_req.c lib_req.h
 
 lib_famlist.o: lib_famlist.c lib_famlist.h
 	Sc $(CFLAGS) OBJNAME $@ lib_famlist.c
+
+lib_glyph.o: lib_glyph.c lib.h lib_glyph.h
+	Sc $(CFLAGS) OBJNAME $@ lib_glyph.c
 
 isotables.o: isotables.c
 	Sc $(CFLAGS) OBJNAME $@ isotables.c

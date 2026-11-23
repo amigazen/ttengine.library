@@ -1,7 +1,7 @@
 #ifndef LIBRARIES_TTENGINE_H
 #define LIBRARIES_TTENGINE_H
 
-/* $VER: ttengine.h 7.3 (14.7.2026) (c) by Grzegorz Kraszewski 2002 - 2005. */
+/* $VER: ttengine.h 7.4 (23.11.2026) (c) by Grzegorz Kraszewski 2002 - 2005. */
 
 #define TTENGINENAME "ttengine.library"
 #define TTENGINEVERSION 7
@@ -86,6 +86,7 @@
 #define TT_SoftStyle_DblUnderlined  0x0002
 #define TT_SoftStyle_Overstriked    0x0004
 #define TT_SoftStyle_DblOverstriked 0x0008
+#define TT_SoftStyle_Bolded         0x0010
 
 #define TT_Foreground           0x6EDA0018    /* ..S.  foreground RGB value*/
 
@@ -109,6 +110,38 @@
 #define TT_FontWidth            0x6EDA0028    /* .G.. */  /* V6.7 */
 #define TT_DiskFontMetrics      0x6EDA0029    /* ..SP */  /* V6.7 */
 #define TT_ForceFixedWidth      0x6EDA0030    /* ..SP */  /* V7.2 */
+
+/* In-memory SFNT open (V7.4). Buffer must stay valid until last TT_CloseFont. */
+#define TT_FontMemory           0x6EDA0031    /* O... */  /* V7.4 */
+#define TT_FontMemorySize       0x6EDA0032    /* O... */  /* V7.4 */
+#define TT_FaceIndex            0x6EDA0033    /* O... */  /* V7.4 */
+
+#define TTENGINE_HAS_GLYPHMAP 1
+
+struct TT_GlyphMetrics
+{
+	ULONG tgm_Size;
+	LONG  tgm_AdvanceX;
+	LONG  tgm_AdvanceY;
+	WORD  tgm_OffsetX;
+	WORD  tgm_OffsetY;
+	LONG  tgm_LeftBearing;
+	LONG  tgm_RightBearing;
+	LONG  tgm_TopBearing;
+	LONG  tgm_BottomBearing;
+};
+
+struct TT_GlyphMap
+{
+	ULONG  tgg_Size;
+	UWORD  tgg_Width;
+	UWORD  tgg_Height;
+	UWORD  tgg_Modulo;
+	WORD   tgg_OffsetX;
+	WORD   tgg_OffsetY;
+	LONG   tgg_AdvanceX;
+	UBYTE *tgg_BitMap;
+};
 
 /* Structure returned by TT_GetPixmap() (V5)*/
 

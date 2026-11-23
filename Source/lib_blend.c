@@ -67,7 +67,7 @@ void get_rp_bgcolor(struct TTEngineBase *ttb, struct RenderEnv *re, struct Rgb *
 }
 
 //==========================================================================================================================================================
-// expand_render_buffer()
+// expand_render_buffer() — kept for DoneRastPort / env-owned buffer fallback
 //==========================================================================================================================================================
 
 static BOOL expand_render_buffer(struct TTEngineBase *ttb, struct RenderEnv *re, ULONG new_size)
@@ -91,14 +91,100 @@ static BOOL expand_render_buffer(struct TTEngineBase *ttb, struct RenderEnv *re,
 }
 
 //==========================================================================================================================================================
-// blend()
+// Shared render-buffer pool - lease of a few ARGB buffers).
+//==========================================================================================================================================================
+
+APTR lease_render_buffer(struct TTEngineBase *ttb, ULONG need, ULONG *got)
+{
+	USESYSBASE;
+	ULONG i;
+	ULONG best;
+	ULONG best_size;
+	APTR buf;
+
+	if (need < TTE_BUF_DEFAULT)
+		need = TTE_BUF_DEFAULT;
+
+	ObtainSemaphore(ttb->ttb_Semaphore);
+
+	best = TTE_BUF_POOL;
+	best_size = 0xFFFFFFFFUL;
+	for (i = 0; i < TTE_BUF_POOL; i++) {
+		if (ttb->ttb_BufPool[i].busy)
+			continue;
+		if (ttb->ttb_BufPool[i].buf != NULL &&
+		    ttb->ttb_BufPool[i].size >= need &&
+		    ttb->ttb_BufPool[i].size < best_size) {
+			best = i;
+			best_size = ttb->ttb_BufPool[i].size;
+		}
+	}
+	if (best < TTE_BUF_POOL) {
+		ttb->ttb_BufPool[best].busy = 1;
+		buf = ttb->ttb_BufPool[best].buf;
+		if (got != NULL)
+			*got = ttb->ttb_BufPool[best].size;
+		ReleaseSemaphore(ttb->ttb_Semaphore);
+		return buf;
+	}
+
+	for (i = 0; i < TTE_BUF_POOL; i++) {
+		if (ttb->ttb_BufPool[i].busy)
+			continue;
+		if (ttb->ttb_BufPool[i].buf != NULL) {
+			FreePooled(ttb->ttb_MemPool, ttb->ttb_BufPool[i].buf,
+				ttb->ttb_BufPool[i].size);
+			ttb->ttb_BufPool[i].buf = NULL;
+			ttb->ttb_BufPool[i].size = 0;
+		}
+		buf = AllocPooled(ttb->ttb_MemPool, need);
+		if (buf == NULL) {
+			ReleaseSemaphore(ttb->ttb_Semaphore);
+			return NULL;
+		}
+		ttb->ttb_BufPool[i].buf = buf;
+		ttb->ttb_BufPool[i].size = need;
+		ttb->ttb_BufPool[i].busy = 1;
+		if (got != NULL)
+			*got = need;
+		ReleaseSemaphore(ttb->ttb_Semaphore);
+		return buf;
+	}
+
+	/* All slots busy: caller falls back to the env-owned buffer. */
+	ReleaseSemaphore(ttb->ttb_Semaphore);
+	return NULL;
+}
+
+void release_render_buffer(struct TTEngineBase *ttb, APTR buf)
+{
+	USESYSBASE;
+	ULONG i;
+
+	if (buf == NULL)
+		return;
+
+	ObtainSemaphore(ttb->ttb_Semaphore);
+	for (i = 0; i < TTE_BUF_POOL; i++) {
+		if (ttb->ttb_BufPool[i].buf == buf) {
+			ttb->ttb_BufPool[i].busy = 0;
+			ReleaseSemaphore(ttb->ttb_Semaphore);
+			return;
+		}
+	}
+	ReleaseSemaphore(ttb->ttb_Semaphore);
+	/* Temporary buffer: size unknown here — callers must not mark high bit
+	 * without storing size. Use env buffer fallback path instead. */
+}
+
+//==========================================================================================================================================================
+// 32-level blend LUT (gamma baked at build time).
 //==========================================================================================================================================================
 
 /*
- * Gamma-correct channel blend:
+ * Exact gamma-correct channel blend (fallback / table builder):
  *   linear = AntiGamma[bg]*(1-a) + AntiGamma[fg]*a
  *   out    = Gamma[linear]
- * Callers already short-circuit a==0 and a==0xFF before calling.
  */
 UBYTE blend(UBYTE *g, UBYTE *ag, UBYTE bg, UBYTE fg, UBYTE a)
 {
@@ -106,6 +192,80 @@ UBYTE blend(UBYTE *g, UBYTE *ag, UBYTE bg, UBYTE fg, UBYTE a)
 
 	lin = ((ULONG)ag[bg] * (255 - a) + (ULONG)ag[fg] * (ULONG)a) >> 8;
 	return g[(UBYTE)lin];
+}
+
+struct TTEBlendTable *blend_table_for(struct TTEngineBase *ttb, struct RenderEnv *re,
+	const struct Rgb *fg)
+{
+	USESYSBASE;
+	ULONG key;
+	ULONG i;
+	ULONG c;
+	ULONG v;
+	ULONG l;
+	UBYTE a;
+	struct TTEBlendTable *bt;
+	UBYTE *g;
+	UBYTE *ag;
+
+	key = ((ULONG)fg->r << 16) | ((ULONG)fg->g << 8) | (ULONG)fg->b;
+	for (i = 0; i < TTE_BLEND_SLOTS; i++) {
+		bt = ttb->ttb_Blend[i];
+		if (bt != NULL && bt->key == key && bt->gamma_cf == re->re_GammaCf)
+			return bt;
+	}
+
+	i = ttb->ttb_BlendNext;
+	ttb->ttb_BlendNext = (UWORD)((i + 1) % TTE_BLEND_SLOTS);
+	bt = ttb->ttb_Blend[i];
+	if (bt == NULL) {
+		bt = (struct TTEBlendTable *)AllocPooled(ttb->ttb_MemPool,
+			sizeof(struct TTEBlendTable));
+		ttb->ttb_Blend[i] = bt;
+		if (bt == NULL)
+			return NULL;
+	}
+
+	g = re->re_Gamma;
+	ag = re->re_AntiGamma;
+	for (c = 0; c < 3; c++) {
+		UBYTE fgc;
+
+		if (c == 0)
+			fgc = fg->r;
+		else if (c == 1)
+			fgc = fg->g;
+		else
+			fgc = fg->b;
+		for (v = 0; v < 256; v++) {
+			for (l = 0; l <= TTE_BLEND_LEVELS; l++) {
+				a = (UBYTE)((l * 255) / TTE_BLEND_LEVELS);
+				bt->t[c][l][v] = blend(g, ag, (UBYTE)v, fgc, a);
+			}
+		}
+	}
+	bt->key = key;
+	bt->gamma_cf = re->re_GammaCf;
+	return bt;
+}
+
+/* Lease a buffer for one blend call; fall back to the env-owned buffer. */
+static APTR prepare_blend_buffer(struct TTEngineBase *ttb, struct RenderEnv *re,
+	ULONG bufsize, ULONG *leased)
+{
+	APTR buf;
+
+	*leased = 0;
+	buf = lease_render_buffer(ttb, bufsize, NULL);
+	if (buf != NULL) {
+		*leased = 1;
+		return buf;
+	}
+	if (bufsize > re->re_RendBufSize) {
+		if (!expand_render_buffer(ttb, re, bufsize))
+			return NULL;
+	}
+	return re->re_RenderBuffer;
 }
 
 //==========================================================================================================================================================
@@ -117,52 +277,62 @@ void blend_jam1(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct RenderEnv
 	USELIB(CyberGfxBase, ICyberGfx, CyberGfxIFace);
 	ULONG ix, iy;
 	ULONG bufsize;
-	UBYTE *src, *dst, *g, *ag;
+	ULONG leased;
+	UBYTE *src;
+	UBYTE *dst;
+	UBYTE *g;
+	UBYTE *ag;
+	UBYTE *buf;
 	UBYTE pix;
+	UBYTE lev;
 	struct Rgb fg;
+	struct TTEBlendTable *bt;
+	const UBYTE *lv;
 	struct RastPort *rp = re->re_TargetRPort;
 
 	g = re->re_Gamma;
 	ag = re->re_AntiGamma;
-
-	/* get RastPort foreground color */
-
 	get_rp_fgcolor(ttb, re, &fg);
-
-	/* compute render buffer size and expand if too small */
+	bt = blend_table_for(ttb, re, &fg);
+	lv = ttb->ttb_BlendLevel;
 
 	bufsize = px->ttp_Width * px->ttp_Height * sizeof(ULONG);
+	buf = (UBYTE *)prepare_blend_buffer(ttb, re, bufsize, &leased);
+	if (buf == NULL)
+		return;
 
-	if (bufsize > re->re_RendBufSize)
-	{
-		if (!expand_render_buffer(ttb, re, bufsize)) return;
-	}
-
-	/* load background from RastPort to render buffer */
-
-	ReadPixelArray(re->re_RenderBuffer, 0, 0, px->ttp_Width * sizeof(ULONG), rp, x, y, px->ttp_Width, px->ttp_Height, RECTFMT_ARGB);
-
-	/* alphablend pixmap using RastPort foreground color */
+	/* JAM1 must read the destination; prefer JAM2 when the fill is known. */
+	ReadPixelArray(buf, 0, 0, px->ttp_Width * sizeof(ULONG), rp, x, y,
+		px->ttp_Width, px->ttp_Height, RECTFMT_ARGB);
 
 	src = px->ttp_Data;
-	dst = re->re_RenderBuffer;
+	dst = buf;
 
 	for (ix = 0; ix < px->ttp_Width; ix++)
 	{
 		for (iy = 0; iy < px->ttp_Height; iy++)
 		{
+			/* Byte stores only: avoid bfins/bfextu on 68020 / WinUAE JIT. */
 			*dst++ = 0x00;
 			pix = *src++;
 
-			if (pix == 0)           /* background untouched */
+			if (pix == 0)
 			{
 				dst += 3;
 			}
-			else if (pix == 0xFF)   /* full foreground colour */
+			else if (pix == 0xFF)
 			{
 				*dst++ = fg.r;
 				*dst++ = fg.g;
 				*dst++ = fg.b;
+			}
+			else if (bt != NULL)
+			{
+				lev = lv[pix];
+				dst[0] = bt->t[0][lev][dst[0]];
+				dst[1] = bt->t[1][lev][dst[1]];
+				dst[2] = bt->t[2][lev][dst[2]];
+				dst += 3;
 			}
 			else
 			{
@@ -173,9 +343,10 @@ void blend_jam1(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct RenderEnv
 		}
 	}
 
-	/* write out alphablended output */
-
-	WritePixelArray(re->re_RenderBuffer, 0, 0, px->ttp_Width * sizeof(ULONG), rp, x, y, px->ttp_Width, px->ttp_Height, RECTFMT_ARGB);
+	WritePixelArray(buf, 0, 0, px->ttp_Width * sizeof(ULONG), rp, x, y,
+		px->ttp_Width, px->ttp_Height, RECTFMT_ARGB);
+	if (leased)
+		release_render_buffer(ttb, buf);
 }
 
 //==========================================================================================================================================================
@@ -188,31 +359,29 @@ VOID blend_jam2(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct RenderEnv
     USELIB(CyberGfxBase, ICyberGfx, CyberGfxIFace);
     ULONG ix, iy;
     ULONG bufsize;
-    UBYTE *src, *dst, *g, *ag;
-    UBYTE pix;
+    ULONG leased;
+    UBYTE *src, *dst, *g, *ag, *buf;
+    UBYTE pix, lev;
     struct Rgb fg, bg;
+    struct TTEBlendTable *bt;
+    const UBYTE *lv;
     struct RastPort *rp = re->re_TargetRPort;
 
     g = re->re_Gamma;
     ag = re->re_AntiGamma;
-
-    /* get RastPort foreground  and background colors */
-
     get_rp_fgcolor(ttb, re, &fg);
     get_rp_bgcolor(ttb, re, &bg);
-
-    /* compute render buffer size and expand if too small */
+    bt = blend_table_for(ttb, re, &fg);
+    lv = ttb->ttb_BlendLevel;
 
     bufsize = px->ttp_Width * px->ttp_Height * sizeof(ULONG);
-    if (bufsize > re->re_RendBufSize)
-      {
-        if (!expand_render_buffer(ttb, re, bufsize)) return;
-      }
+    buf = (UBYTE *)prepare_blend_buffer(ttb, re, bufsize, &leased);
+    if (buf == NULL)
+      return;
 
-    /* alphablend pixmap using RastPort foreground and background colors */
-
+    /* No ReadPixelArray: background comes from the pens. */
     src = px->ttp_Data;
-    dst = re->re_RenderBuffer;
+    dst = buf;
 
     for (ix = 0; ix < px->ttp_Width; ix++)
       {
@@ -221,17 +390,24 @@ VOID blend_jam2(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct RenderEnv
             *dst++ = 0x00;
             pix = *src++;
 
-            if (pix == 0)   /* background colour */
+            if (pix == 0)
               {
                 *dst++ = bg.r;
                 *dst++ = bg.g;
                 *dst++ = bg.b;
               }
-            else if (pix == 0xFF)   /* foreground colour */
+            else if (pix == 0xFF)
               {
                 *dst++ = fg.r;
                 *dst++ = fg.g;
                 *dst++ = fg.b;
+              }
+            else if (bt != NULL)
+              {
+                lev = lv[pix];
+                *dst++ = bt->t[0][lev][bg.r];
+                *dst++ = bt->t[1][lev][bg.g];
+                *dst++ = bt->t[2][lev][bg.b];
               }
             else
               {
@@ -242,10 +418,10 @@ VOID blend_jam2(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct RenderEnv
           }
       }
 
-    /* write out alphablended output */
-
-    WritePixelArray(re->re_RenderBuffer, 0, 0, px->ttp_Width * sizeof(ULONG),
+    WritePixelArray(buf, 0, 0, px->ttp_Width * sizeof(ULONG),
      rp, x, y, px->ttp_Width, px->ttp_Height, RECTFMT_ARGB);
+    if (leased)
+      release_render_buffer(ttb, buf);
   }
 
 ///
@@ -257,40 +433,32 @@ VOID blend_jam1_xor(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct Rende
     USELIB(CyberGfxBase, ICyberGfx, CyberGfxIFace);
     ULONG ix, iy;
     ULONG bufsize;
-    UBYTE *src, *dst, *g, *ag;
+    ULONG leased;
+    UBYTE *src, *dst, *g, *ag, *buf;
     UBYTE pix;
     struct Rgb fg;
     struct RastPort *rp = re->re_TargetRPort;
     UBYTE g1[256];
 
     /* COMPLEMENT/XOR: keep linear identity tables; gamma encode/decode
-     * of XOR'd display pixels is nonsensical. */
+     * of XOR'd display pixels is nonsensical. Do not use the gamma LUT. */
     for (ix = 0; ix < 256; ix++) g1[ix] = ix;
 
     g = g1;
     ag = g1;
 
-    /* get RastPort foreground color */
-
     get_rp_fgcolor(ttb, re, &fg);
 
-    /* compute render buffer size and expand if too small */
-
     bufsize = px->ttp_Width * px->ttp_Height * sizeof(ULONG);
-    if (bufsize > re->re_RendBufSize)
-      {
-        if (!expand_render_buffer(ttb, re, bufsize)) return;
-      }
+    buf = (UBYTE *)prepare_blend_buffer(ttb, re, bufsize, &leased);
+    if (buf == NULL)
+      return;
 
-    /* load background from RastPort to render buffer */
-
-    ReadPixelArray(re->re_RenderBuffer, 0, 0, px->ttp_Width * sizeof(ULONG),
+    ReadPixelArray(buf, 0, 0, px->ttp_Width * sizeof(ULONG),
      rp, x, y, px->ttp_Width, px->ttp_Height, RECTFMT_ARGB);
 
-    /* alphablend pixmap using RastPort foreground color */
-
     src = px->ttp_Data;
-    dst = re->re_RenderBuffer;
+    dst = buf;
 
     for (ix = 0; ix < px->ttp_Width; ix++)
       {
@@ -315,10 +483,10 @@ VOID blend_jam1_xor(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct Rende
           }
       }
 
-    /* write out alphablended output */
-
-    WritePixelArray(re->re_RenderBuffer, 0, 0, px->ttp_Width * sizeof(ULONG),
+    WritePixelArray(buf, 0, 0, px->ttp_Width * sizeof(ULONG),
      rp, x, y, px->ttp_Width, px->ttp_Height, RECTFMT_ARGB);
+    if (leased)
+      release_render_buffer(ttb, buf);
   }
 
 ///
@@ -330,36 +498,32 @@ VOID blend_jam2_xor(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct Rende
     USELIB(CyberGfxBase, ICyberGfx, CyberGfxIFace);
     ULONG ix, iy;
     ULONG bufsize;
-    UBYTE *src, *dst, *g, *ag;
-    UBYTE pix;
+    ULONG leased;
+    UBYTE *src, *dst, *g, *ag, *buf;
+    UBYTE pix, lev;
     struct Rgb fg, bg;
+    struct TTEBlendTable *bt;
+    const UBYTE *lv;
     struct RastPort *rp = re->re_TargetRPort;
 
     g = re->re_Gamma;
     ag = re->re_AntiGamma;
 
-    /* get RastPort foreground  and background colors */
-
     get_rp_fgcolor(ttb, re, &fg);
     get_rp_bgcolor(ttb, re, &bg);
-
-    /* compute render buffer size and expand if too small */
+    bt = blend_table_for(ttb, re, &fg);
+    lv = ttb->ttb_BlendLevel;
 
     bufsize = px->ttp_Width * px->ttp_Height * sizeof(ULONG);
-    if (bufsize > re->re_RendBufSize)
-      {
-        if (!expand_render_buffer(ttb, re, bufsize)) return;
-      }
+    buf = (UBYTE *)prepare_blend_buffer(ttb, re, bufsize, &leased);
+    if (buf == NULL)
+      return;
 
-    /* load background from RastPort to render buffer */
-
-    ReadPixelArray(re->re_RenderBuffer, 0, 0, px->ttp_Width * sizeof(ULONG),
+    ReadPixelArray(buf, 0, 0, px->ttp_Width * sizeof(ULONG),
      rp, x, y, px->ttp_Width, px->ttp_Height, RECTFMT_ARGB);
 
-    /* alphablend pixmap using RastPort foreground and background colors */
-
     src = px->ttp_Data;
-    dst = re->re_RenderBuffer;
+    dst = buf;
 
     for (ix = 0; ix < px->ttp_Width; ix++)
       {
@@ -380,6 +544,13 @@ VOID blend_jam2_xor(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct Rende
                 *dst++ ^= fg.g;
                 *dst++ ^= fg.b;
               }
+            else if (bt != NULL)
+              {
+                lev = lv[pix];
+                *dst++ ^= bt->t[0][lev][bg.r];
+                *dst++ ^= bt->t[1][lev][bg.g];
+                *dst++ ^= bt->t[2][lev][bg.b];
+              }
             else
               {
                 *dst++ ^= blend (g, ag, bg.r, fg.r, pix);
@@ -389,10 +560,10 @@ VOID blend_jam2_xor(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct Rende
           }
       }
 
-    /* write out alphablended output */
-
-    WritePixelArray(re->re_RenderBuffer, 0, 0, px->ttp_Width * sizeof(ULONG),
+    WritePixelArray(buf, 0, 0, px->ttp_Width * sizeof(ULONG),
      rp, x, y, px->ttp_Width, px->ttp_Height, RECTFMT_ARGB);
+    if (leased)
+      release_render_buffer(ttb, buf);
   }
 
 ///
