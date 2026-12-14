@@ -1,4 +1,4 @@
-/* $VER: lib.h 7.3 (14.7.2026) */
+/* $VER: lib.h 7.4 (23.11.2026) */
 
 #ifndef TTE_LIB_H
 #define TTE_LIB_H
@@ -10,6 +10,7 @@
 #include <graphics/text.h>
 #include <exec/libraries.h>
 #include <exec/semaphores.h>
+#include <utility/tagitem.h>
 #include <dos/dos.h>
 #include <clib/compiler-specific.h>
 
@@ -69,6 +70,7 @@ struct FontName
 /* LoadedFont flags */
 
 #define LFF_SOFTITALIC     0x00000001           /* font is sheared right to generate italic style */
+#define LFF_SYMBOL         0x00000002           /* MS Symbol cmap (Wingdings etc.): byte|0xF000 */
 
 
 struct LoadedFont
@@ -96,6 +98,8 @@ struct LoadedFont
 	LONG                   lf_RealDescender;
 	LONG                   lf_AccentedAscender;
 	LONG                   lf_Width;
+	FT_Matrix              lf_BaseMatrix;       /* OpenFont soft-italic shear */
+	BOOL                   lf_HasBaseMatrix;
 };
 
 /* AA hot path sizes (used by TTEngineBase and blend helpers). */
@@ -195,8 +199,19 @@ struct RenderEnv
 	UWORD                  re_Flags;
 	UWORD                  re_SoftStyle;
 	FT_Matrix              re_Matrix;
+	ULONG                  re_EmboldenX;        /* 16.16 fraction of em */
+	ULONG                  re_EmboldenY;
+	ULONG                  re_ShearSin;         /* 16.16; 0 = upright */
+	ULONG                  re_ShearCos;         /* 16.16; 0x10000 = upright */
+	FLOAT                  re_ScaleX;           /* IEEE single; 1.0 = none */
+	FLOAT                  re_ScaleY;
+	BOOL                   re_HaveMatrixTag;    /* TT_Matrix overrides scale/shear */
 	ULONG                  re_Foreground;
 	ULONG                  re_Background;
+	UBYTE                 *re_LutPens;          /* optional FG ramp; caller owns */
+	ULONG                  re_LutPenCount;      /* 0 = Bayer dither on APen */
+	ULONG                  re_PrintMode;        /* MorphOS TT_PrintMode (stored) */
+	ULONG                  re_DestAlpha;        /* MorphOS TT_DestAlpha mode */
 	BOOL                   re_UnicodeInitial;
 	BOOL                   re_BigEndian;
 	ULONG                  re_ForceFixed;
@@ -275,8 +290,11 @@ struct CachedFont
 
 /* Memory cache functions ("lib_cache.c")*/
 
-/* Bold soft-style glyphs are cached with this bit ORed into pixel_mode. */
+/* Bold soft-style / embolden glyphs are cached with this bit ORed into pixel_mode.
+ * Low 3 bits of the high nibble encode smear width (1..7) when CB_MODE_BOLD set. */
 #define CB_MODE_BOLD  0x40
+#define CB_MODE_SMEAR_SHIFT 3
+#define CB_MODE_SMEAR_MASK  0x38
 
 struct CachedBitmap *cache_add_bitmap(struct TTEngineBase *ttb, struct CachedSize *cs, FT_GlyphSlot glyph, ULONG index);
 struct CachedBitmap *cache_add_bitmap_copy(struct TTEngineBase *ttb, struct CachedSize *cs,
@@ -294,6 +312,15 @@ struct CachedFont *cache_find_font(struct TTEngineBase *ttb, char *name);
 void cache_flush_font(struct TTEngineBase *ttb, struct CachedFont *cf);
 
 void cache_flush_all(struct TTEngineBase *ttb);
+
+/* Style / transform helpers (lib.c) for SetAttrs, GetPixmap, glyph queries. */
+void init_style_defaults(struct RenderEnv *re);
+void rebuild_render_matrix(struct RenderEnv *re);
+ULONG apply_style_tags(struct TTEngineBase *ttb, struct RenderEnv *re,
+	struct TagItem *taglist);
+
+/* Char → glyph index; applies Windows Symbol bias when LFF_SYMBOL. */
+ULONG tte_char_index(struct LoadedFont *lf, ULONG code);
 
 /* cliprects hook message */
 
@@ -385,12 +412,14 @@ ULONG                VARARGS68K _TTEngine_TT_SetAttrs(struct TTEngineIFace *, st
 ULONG                VARARGS68K _TTEngine_TT_GetAttrsA(struct TTEngineIFace *, struct RastPort * rp, struct TagItem * taglist);
 ULONG                VARARGS68K _TTEngine_TT_GetAttrs(struct TTEngineIFace *, struct RastPort * rp, ...);
 ULONG                VARARGS68K _TTEngine_TT_TextLength(struct TTEngineIFace *, struct RastPort * rp, APTR string, ULONG count);
+ULONG                VARARGS68K _TTEngine_TT_CharPositions(struct TTEngineIFace *, struct RastPort * rp, APTR string, ULONG count, FLOAT *positions);
 VOID                 VARARGS68K _TTEngine_TT_TextExtent(struct TTEngineIFace *, struct RastPort * rp, APTR string, WORD count, struct TextExtent * te);
 ULONG                VARARGS68K _TTEngine_TT_TextFit(struct TTEngineIFace *, struct RastPort * rp, APTR string, UWORD count, struct TextExtent * te, struct TextExtent * tec, WORD dir, UWORD cwidth, UWORD cheight);
 struct TT_Pixmap *   VARARGS68K _TTEngine_TT_GetPixmapA(struct TTEngineIFace *, APTR font, APTR string, ULONG count, struct TagItem * taglist);
 struct TT_Pixmap *   VARARGS68K _TTEngine_TT_GetPixmap(struct TTEngineIFace *, APTR font, APTR string, ULONG count, ...);
 VOID                 VARARGS68K _TTEngine_TT_FreePixmap(struct TTEngineIFace *, struct TT_Pixmap * pixmap);
-VOID                 VARARGS68K _TTEngine_TT_DoneRastPort(struct TTEngineIFace *, struct RastPort * rp);
+VOID                 VARARGS68K _TTEngine_TT_ReleaseRastPort(struct TTEngineIFace *, struct RastPort * rp);
+#define _TTEngine_TT_DoneRastPort _TTEngine_TT_ReleaseRastPort
 
 #elif __MORPHOS__
 
@@ -407,11 +436,13 @@ void tt_Text(void);
 ULONG tt_SetAttrsA(void);
 ULONG tt_GetAttrsA(void);
 ULONG tt_TextLength(void);
+ULONG tt_CharPositions(void);
 void tt_TextExtent(void);
 ULONG tt_TextFit(void);
 struct TT_Pixmap *tt_GetPixmapA(void);
 void tt_FreePixmap(void);
-void tt_DoneRastPort(void);
+void tt_ReleaseRastPort(void);
+#define tt_DoneRastPort tt_ReleaseRastPort /* MorphOS name */
 
 #else
 
@@ -454,6 +485,12 @@ __ASM__ __SAVE_DS__ ULONG tt_TextLength(
 	__REG__(a1, struct RastPort *rp),
 	__REG__(a0, APTR string),
 	__REG__(d0, ULONG count));
+__ASM__ __SAVE_DS__ ULONG tt_CharPositions(
+	__REG__(a6, struct TTEngineBase *ttb),
+	__REG__(a1, struct RastPort *rp),
+	__REG__(a0, APTR string),
+	__REG__(d0, ULONG count),
+	__REG__(a2, FLOAT *positions));
 __ASM__ __SAVE_DS__ void tt_TextExtent(
 	__REG__(a6, struct TTEngineBase *ttb),
 	__REG__(a1, struct RastPort *rp),
@@ -479,7 +516,7 @@ __ASM__ __SAVE_DS__ struct TT_Pixmap *tt_GetPixmapA(
 __ASM__ __SAVE_DS__ void tt_FreePixmap(
 	__REG__(a6, struct TTEngineBase *ttb),
 	__REG__(a0, struct TT_Pixmap *pixmap));
-__ASM__ __SAVE_DS__ void tt_DoneRastPort(
+__ASM__ __SAVE_DS__ void tt_ReleaseRastPort(
 	__REG__(a6, struct TTEngineBase *ttb),
 	__REG__(a1, struct RastPort *rp));
 

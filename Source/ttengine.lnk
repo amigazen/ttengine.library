@@ -1,6 +1,6 @@
-FROM "lib_header.o"+"lib.o"+"lib_cache.o"+"lib_blend.o"+"lib_req.o"+"isotables.o"+"getnextchar.o"+"lib_famlist.o"+"lib_glyph.o"+"crhook_bgra32.o"+"ftbase.o"+"sfnt.o"+"smooth.o"+"raster.o"+"truetype.o"+"ftinit.o"+"ftsystem.o"+"ftglyph.o"
+FROM "lib_header.o"+"lib.o"+"lib_cache.o"+"lib_blend.o"+"lib_req.o"+"isotables.o"+"getnextchar.o"+"lib_famlist.o"+"lib_glyph.o"+"crhook_bgra32.o"+"ftbase.o"+"sfnt.o"+"smooth.o"+"raster.o"+"truetype.o"+"ftinit.o"+"ftsystem.o"+"ftglyph.o"+"ftsynth.o"
 TO "ttengine.library"
-LIB sc:lib/scmieee.lib LIB:scmieee.lib
+LIB LIB:scmieee.lib
     LIB:sc.lib LIB:amiga.lib
 ADDSYM
 SMALLCODE

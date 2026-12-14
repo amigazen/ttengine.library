@@ -180,7 +180,7 @@ int Main (void)
                                   }
                               }
                             ReleasePen(win->WScreen->ViewPort.ColorMap, Red);
-                            TT_DoneRastPort(win->RPort);
+                            TT_ReleaseRastPort(win->RPort);
                             CloseWindow(win);
                           }
                         CloseLibrary(TTEngineBase);

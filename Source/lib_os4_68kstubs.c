@@ -205,17 +205,17 @@ static VOID stub_TT_FreePixmapPPC(ULONG *regarray)
 }
 struct EmuTrap stub_TT_FreePixmap = { TRAPINST, TRAPTYPE, (ULONG (*)(ULONG *))stub_TT_FreePixmapPPC };
 
-static VOID stub_TT_DoneRastPortPPC(ULONG *regarray)
+static VOID stub_TT_ReleaseRastPortPPC(ULONG *regarray)
 {
         struct Library *Base = (struct Library *) regarray[REG68K_A6/4];
         struct ExtendedLibrary *ExtLib = (struct ExtendedLibrary *) ((ULONG)Base + Base->lib_PosSize);
         struct TTEngineIFace *Self = (struct TTEngineIFace *) ExtLib->MainIFace;
 
-        Self->TT_DoneRastPort(
+        Self->TT_ReleaseRastPort(
                 (struct RastPort *)regarray[9]
         );
 }
-struct EmuTrap stub_TT_DoneRastPort = { TRAPINST, TRAPTYPE, (ULONG (*)(ULONG *))stub_TT_DoneRastPortPPC };
+struct EmuTrap stub_TT_ReleaseRastPort = { TRAPINST, TRAPTYPE, (ULONG (*)(ULONG *))stub_TT_ReleaseRastPortPPC };
 
 static APTR stub_TT_AllocRequestPPC(ULONG *regarray)
 {
@@ -276,6 +276,21 @@ static VOID stub_TT_FreeFamilyListPPC(ULONG *regarray)
         );
 }
 struct EmuTrap stub_TT_FreeFamilyList = { TRAPINST, TRAPTYPE, (ULONG (*)(ULONG *))stub_TT_FreeFamilyListPPC };
+
+static ULONG stub_TT_CharPositionsPPC(ULONG *regarray)
+{
+        struct Library *Base = (struct Library *) regarray[REG68K_A6/4];
+        struct ExtendedLibrary *ExtLib = (struct ExtendedLibrary *) ((ULONG)Base + Base->lib_PosSize);
+        struct TTEngineIFace *Self = (struct TTEngineIFace *) ExtLib->MainIFace;
+
+        return Self->TT_CharPositions(
+                (struct RastPort *)regarray[9],
+                (APTR)regarray[8],
+                (ULONG)regarray[0],
+                (FLOAT *)regarray[10]
+        );
+}
+struct EmuTrap stub_TT_CharPositions = { TRAPINST, TRAPTYPE, (ULONG (*)(ULONG *))stub_TT_CharPositionsPPC };
 
 static BOOL stub_TT_GetGlyphMetricsAPPC(ULONG *regarray)
 {
@@ -348,12 +363,13 @@ ULONG VecTable68K[] = {
         (ULONG)&stub_TT_TextFit,
         (ULONG)&stub_TT_GetPixmapA,
         (ULONG)&stub_TT_FreePixmap,
-        (ULONG)&stub_TT_DoneRastPort,
+        (ULONG)&stub_TT_ReleaseRastPort,
         (ULONG)&stub_TT_AllocRequest,
         (ULONG)&stub_TT_RequestA,
         (ULONG)&stub_TT_FreeRequest,
         (ULONG)&stub_TT_ObtainFamilyListA,
         (ULONG)&stub_TT_FreeFamilyList,
+        (ULONG)&stub_TT_CharPositions,
         (ULONG)&stub_TT_GetGlyphMetricsA,
         (ULONG)&stub_TT_GetKerning,
         (ULONG)&stub_TT_GetGlyphMapA,

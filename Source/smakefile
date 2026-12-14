@@ -76,7 +76,8 @@ FTOBJS = \
 	truetype.o \
 	ftinit.o \
 	ftsystem.o \
-	ftglyph.o
+	ftglyph.o \
+	ftsynth.o
 
 OBJS = $(TTOBJS) $(FTOBJS)
 
@@ -84,8 +85,9 @@ OBJS = $(TTOBJS) $(FTOBJS)
 
 all: $(NAME)
 
+# IEEE math via mathieeesingbas.library (IEEESP*) — do not link scmieee softfloat.
 $(NAME): $(OBJS)
-	Sc $(LFLAGS) NOSTARTUP LINK TO $@ $(OBJS) LIB sc:lib/scmieee.lib
+	Sc $(LFLAGS) NOSTARTUP LINK TO $@ $(OBJS)
 
 install: $(NAME)
 	copy $(NAME) LIBS:
@@ -148,6 +150,9 @@ ftinit.o: base/ftinit.c
 
 ftglyph.o: base/ftglyph.c
 	cd base && Sc $(FTCFLAGS) OBJNAME /ftglyph.o ftglyph.c
+
+ftsynth.o: base/ftsynth.c
+	cd base && Sc $(FTCFLAGS) OBJNAME /ftsynth.o ftsynth.c
 
 sfnt.o: sfnt/sfnt.c
 	cd sfnt && Sc $(FTCFLAGS) OBJNAME /sfnt.o sfnt.c

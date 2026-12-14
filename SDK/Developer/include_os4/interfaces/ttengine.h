@@ -49,7 +49,7 @@ struct TTEngineIFace
 	struct TT_Pixmap * APICALL (*TT_GetPixmapA)(struct TTEngineIFace *Self, APTR font, APTR string, ULONG count, struct TagItem * taglist);
 	struct TT_Pixmap * APICALL (*TT_GetPixmap)(struct TTEngineIFace *Self, APTR font, APTR string, ULONG count, ...);
 	VOID APICALL (*TT_FreePixmap)(struct TTEngineIFace *Self, struct TT_Pixmap * pixmap);
-	VOID APICALL (*TT_DoneRastPort)(struct TTEngineIFace *Self, struct RastPort * rp);
+	VOID APICALL (*TT_ReleaseRastPort)(struct TTEngineIFace *Self, struct RastPort * rp);
 	APTR APICALL (*TT_AllocRequest)(struct TTEngineIFace *Self);
 	struct TagItem * APICALL (*TT_RequestA)(struct TTEngineIFace *Self, APTR request, struct TagItem * taglist);
 	struct TagItem * APICALL (*TT_Request)(struct TTEngineIFace *Self, APTR request, ...);
@@ -57,10 +57,14 @@ struct TTEngineIFace
 	STRPTR * APICALL (*TT_ObtainFamilyListA)(struct TTEngineIFace *Self, struct TagItem * taglist);
 	STRPTR * APICALL (*TT_ObtainFamilyList)(struct TTEngineIFace *Self, ...);
 	VOID APICALL (*TT_FreeFamilyList)(struct TTEngineIFace *Self, STRPTR * list);
+	ULONG APICALL (*TT_CharPositions)(struct TTEngineIFace *Self, struct RastPort * rp, APTR string, ULONG count, FLOAT *positions);
 	BOOL APICALL (*TT_GetGlyphMetricsA)(struct TTEngineIFace *Self, APTR font, ULONG code, struct TT_GlyphMetrics *out, struct TagItem *taglist);
 	LONG APICALL (*TT_GetKerning)(struct TTEngineIFace *Self, APTR font, ULONG code1, ULONG code2);
 	struct TT_GlyphMap * APICALL (*TT_GetGlyphMapA)(struct TTEngineIFace *Self, APTR font, ULONG code, struct TagItem *taglist);
 	VOID APICALL (*TT_FreeGlyphMap)(struct TTEngineIFace *Self, struct TT_GlyphMap *map);
 };
+
+/* MorphOS-compatible alias for the same LVO / iface slot. */
+#define TT_DoneRastPort TT_ReleaseRastPort
 
 #endif /* TTENGINE_INTERFACE_DEF_H */

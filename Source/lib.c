@@ -1,4 +1,4 @@
-/* $VER: lib.c 7.4 (23.11.2026) by Grzegorz Kraszewski */
+/* $VER: lib.c 7.5 (14.12.2026) by Grzegorz Kraszewski / amigazen */
 
 /// preliminary AutoDocs
 /****** ttengine.library/background *****************************************
@@ -24,8 +24,10 @@
 *
 *   - OS 3.0+.
 *   - 68020 or better processor.
-*   - for antialiased output graphics board with at least 15-bit screenmode
-*     and RTG system: CyberGraphX 3.x+ or Picasso96 2.x+.
+*   - for alphablend antialiasing: graphics board with at least 15-bit
+*     screenmode and RTG (CyberGraphX 3.x+ or Picasso96 2.x+).
+*   - on LUT/planar screens TT_Antialias_On uses ordered dither (optional
+*     TT_LutPens ramp) instead of alphablend.
 *
 *   FEATURES
 *
@@ -33,7 +35,8 @@
 *   easy and comfortable. Below you can find key features:
 *
 *   - renders whole strings (not single glyphs) with kerning.
-*   - antialiasing to any (not neccesarily uniform color) background.
+*   - antialiasing to any (not neccesarily uniform color) background on RGB;
+*     soft edges via coverage dither/ramp on LUT/planar.
 *   - system compatible output to any (including planar) RastPort.
 *   - supports JAM1. JAM2, INVERSVID, COMPLEMENT RastPort modes.
 *   - supports 8-bit to Unicode mapping with "ENV:ttfcodepage" table
@@ -117,6 +120,10 @@
 *     SMOOTHBIG - controls antialiasing of big sizes. Any sizes bigger or
 *       equal to SMOOTHBIG will be antialiased. Note: can be overriden by
 *       application. Default value is 18.
+*     FIXED - 1 if the face is monospaced, 0 if proportional. Used by
+*       TTRQ_FixedWidthOnly / the requester fixed-width filter. When omitted
+*       (or wrong), the engine probes the face's post.isFixedPitch at init
+*       and overrides this flag so the filter matches TT_FontFixedWidth.
 *
 *     Every FILE is automatically added to the nearest FAMILY defined above
 *     in the database file. Every ALIAS or FILE placed before the first
@@ -138,6 +145,7 @@
 #include FT_FREETYPE_H
 #include FT_SFNT_NAMES_H
 #include FT_GLYPH_H
+#include FT_SYNTHESIS_H
 #include <freetype/ttnameid.h>
 
 #include <proto/exec.h>
@@ -183,17 +191,6 @@ struct Library *__UtilityBase;    /* required for libnix 64-bit arithmetic */
 #endif
 
 /*--- Functions prototypes -------------------------------------------------*/
-
-/* information about affine transformation */
-
-struct TransformInfo
-{
-	struct RenderEnv *ti_RenderEnv;
-	FLOAT             ti_ScaleX;   /* <-100, -0.01> and <0.01, 100> */
-	FLOAT             ti_ScaleY;   /* <-100, -0.01> and <0.01, 100> */
-	FLOAT             ti_Shear;    /* <-89, 89> in degrees */
-	FLOAT             ti_Rotate;   /* <0, 360> in degrees, counterclockwise */
-};
 
 /* codepage handling functions prototypes */
 
@@ -347,6 +344,8 @@ static void set_render_mode(struct TTEngineBase *ttb, struct RenderEnv *re)
 		}
 	}
 
+	/* LUT/planar: keep gray coverage when AA is On/Auto — blit dither
+	 * (or optional LutPens ramp) softens edges. Only Off stays mono. */
 	#ifdef __amigaos4__
 	if (ICyberGfx)
 	#else
@@ -358,24 +357,16 @@ static void set_render_mode(struct TTEngineBase *ttb, struct RenderEnv *re)
 			if (GetCyberMapAttr(bm, CYBRMATTR_ISCYBERGFX) == 0xFFFFFFFF)
 			{
 				if (GetCyberMapAttr(bm, CYBRMATTR_PIXFMT) == PIXFMT_LUT8)
-				{
-					antialias_off(re);
 					re->re_DestBitmapType = DEST_LUT;
-				}
-				else re->re_DestBitmapType = DEST_RGB;
+				else
+					re->re_DestBitmapType = DEST_RGB;
 			}
 			else
-			{
-				antialias_off(re);
 				re->re_DestBitmapType = DEST_LUT;
-			}
 		}
 	}
 	else
-	{
-		antialias_off(re);
 		re->re_DestBitmapType = DEST_LUT;
-	}
 }
 
 //==========================================================================================================================================================
@@ -457,26 +448,336 @@ static BOOL smear_gray_bitmap(struct TTEngineBase *ttb, FT_Bitmap *src, FT_Bitma
 	return TRUE;
 }
 
+#if defined(__MORPHOS__) || defined(__amigaos4__)
+
+/* Clamp |scale| to autodoc <0.01, 100> (sign preserved). */
+static FLOAT clamp_scale_factor(FLOAT f)
+{
+	float a;
+
+	if (f < (float)0.0)
+		a = -f;
+	else
+		a = f;
+	if (a < (float)0.01) {
+		if (f < (float)0.0)
+			return (FLOAT)(float)-0.01;
+		return (FLOAT)(float)0.01;
+	}
+	if (a > (float)100.0) {
+		if (f < (float)0.0)
+			return (FLOAT)(float)-100.0;
+		return (FLOAT)(float)100.0;
+	}
+	return f;
+}
+
+void rebuild_render_matrix(struct RenderEnv *re)
+{
+	FT_Fixed sx;
+	FT_Fixed sy;
+	FT_Fixed sh;
+
+	if (re->re_HaveMatrixTag)
+		return;
+
+	sx = (FT_Fixed)((float)re->re_ScaleX * (float)65536.0);
+	sy = (FT_Fixed)((float)re->re_ScaleY * (float)65536.0);
+	if (sx == 0)
+		sx = 0x00010000;
+	if (sy == 0)
+		sy = 0x00010000;
+
+	sh = 0;
+	if (re->re_ShearSin != 0 && re->re_ShearCos != 0)
+		sh = (FT_Fixed)((((LONG)re->re_ShearSin) << 16) / (LONG)re->re_ShearCos);
+	else if (re->re_ShearSin != 0)
+		sh = (FT_Fixed)re->re_ShearSin;
+
+	re->re_Matrix.xx = sx;
+	re->re_Matrix.xy = (FT_Fixed)(((LONG)sh * (LONG)(sx >> 8)) >> 8);
+	re->re_Matrix.yx = 0;
+	re->re_Matrix.yy = sy;
+
+	if (re->re_Matrix.xx != 0x00010000 || re->re_Matrix.xy != 0 ||
+		re->re_Matrix.yx != 0 || re->re_Matrix.yy != 0x00010000)
+		re->re_Flags |= REF_TRANSFORMED;
+	else
+		re->re_Flags &= ~REF_TRANSFORMED;
+}
+
+#else
+
+/* Classic Amiga: IEEESP only — no C float ops (those pull SAS/C softfloat). */
+static FLOAT clamp_scale_factor(FLOAT f)
+{
+	USELIB_G(MathIeeeSingBasBase, 0, 0);
+	FLOAT a;
+	FLOAT lim_lo;
+	FLOAT lim_hi;
+	FLOAT zero;
+
+	zero = IEEESPFlt(0L);
+	a = IEEESPAbs(f);
+	lim_lo = IEEESPDiv(IEEESPFlt(1L), IEEESPFlt(100L));
+	lim_hi = IEEESPFlt(100L);
+
+	if (IEEESPCmp(a, lim_lo) < 0) {
+		if (IEEESPCmp(f, zero) < 0)
+			return IEEESPNeg(lim_lo);
+		return lim_lo;
+	}
+	if (IEEESPCmp(a, lim_hi) > 0) {
+		if (IEEESPCmp(f, zero) < 0)
+			return IEEESPNeg(lim_hi);
+		return lim_hi;
+	}
+	return f;
+}
+
+void rebuild_render_matrix(struct RenderEnv *re)
+{
+	USELIB_G(MathIeeeSingBasBase, 0, 0);
+	FT_Fixed sx;
+	FT_Fixed sy;
+	FT_Fixed sh;
+	FLOAT sixty_five_k;
+
+	if (re->re_HaveMatrixTag)
+		return;
+
+	sixty_five_k = IEEESPFlt(65536L);
+	sx = (FT_Fixed)IEEESPFix(IEEESPMul(re->re_ScaleX, sixty_five_k));
+	sy = (FT_Fixed)IEEESPFix(IEEESPMul(re->re_ScaleY, sixty_five_k));
+	if (sx == 0)
+		sx = 0x00010000;
+	if (sy == 0)
+		sy = 0x00010000;
+
+	sh = 0;
+	if (re->re_ShearSin != 0 && re->re_ShearCos != 0)
+		sh = (FT_Fixed)((((LONG)re->re_ShearSin) << 16) / (LONG)re->re_ShearCos);
+	else if (re->re_ShearSin != 0)
+		sh = (FT_Fixed)re->re_ShearSin;
+
+	re->re_Matrix.xx = sx;
+	re->re_Matrix.xy = (FT_Fixed)(((LONG)sh * (LONG)(sx >> 8)) >> 8);
+	re->re_Matrix.yx = 0;
+	re->re_Matrix.yy = sy;
+
+	if (re->re_Matrix.xx != 0x00010000 || re->re_Matrix.xy != 0 ||
+		re->re_Matrix.yx != 0 || re->re_Matrix.yy != 0x00010000)
+		re->re_Flags |= REF_TRANSFORMED;
+	else
+		re->re_Flags &= ~REF_TRANSFORMED;
+}
+
+#endif
+
+/* Apply style/transform tags shared by SetAttrs, GetPixmap, and glyph queries.
+ * Returns the number of recognized style tags (for SetAttrs count). */
+ULONG apply_style_tags(struct TTEngineBase *ttb, struct RenderEnv *re,
+	struct TagItem *taglist)
+{
+	USELIB(UtilityBase, IUtility, UtilityIFace);
+	struct TagItem *tag;
+	struct TagItem *tagptr;
+	union {
+		FLOAT f;
+		ULONG u;
+	} conv;
+	struct TT_MatrixData *mx;
+	BOOL touched;
+	ULONG count;
+
+	count = 0;
+	if (taglist == NULL)
+		return 0;
+
+	tagptr = taglist;
+	touched = FALSE;
+	while ((tag = NextTagItem(&tagptr))) {
+		switch (tag->ti_Tag) {
+			case TT_SoftStyle:
+				re->re_SoftStyle = (UWORD)(tag->ti_Data & 0xFFFF);
+				count++;
+				break;
+
+			case TT_ScaleX:
+				conv.u = tag->ti_Data;
+				re->re_ScaleX = clamp_scale_factor(conv.f);
+				re->re_HaveMatrixTag = FALSE;
+				touched = TRUE;
+				count++;
+				break;
+
+			case TT_ScaleY:
+				conv.u = tag->ti_Data;
+				re->re_ScaleY = clamp_scale_factor(conv.f);
+				re->re_HaveMatrixTag = FALSE;
+				touched = TRUE;
+				count++;
+				break;
+
+			case TT_EmboldenX:
+				re->re_EmboldenX = tag->ti_Data;
+				count++;
+				break;
+
+			case TT_EmboldenY:
+				re->re_EmboldenY = tag->ti_Data;
+				count++;
+				break;
+
+			case TT_ShearSin:
+				re->re_ShearSin = tag->ti_Data;
+				re->re_HaveMatrixTag = FALSE;
+				touched = TRUE;
+				count++;
+				break;
+
+			case TT_ShearCos:
+				re->re_ShearCos = tag->ti_Data;
+				re->re_HaveMatrixTag = FALSE;
+				touched = TRUE;
+				count++;
+				break;
+
+			case TT_Matrix:
+				mx = (struct TT_MatrixData *)tag->ti_Data;
+				if (mx != NULL) {
+					re->re_Matrix.xx = mx->ttm_Xx;
+					re->re_Matrix.xy = mx->ttm_Xy;
+					re->re_Matrix.yx = mx->ttm_Yx;
+					re->re_Matrix.yy = mx->ttm_Yy;
+					re->re_HaveMatrixTag = TRUE;
+					if (re->re_Matrix.xx != 0x00010000 || re->re_Matrix.xy != 0 ||
+						re->re_Matrix.yx != 0 || re->re_Matrix.yy != 0x00010000)
+						re->re_Flags |= REF_TRANSFORMED;
+					else
+						re->re_Flags &= ~REF_TRANSFORMED;
+				} else {
+					re->re_HaveMatrixTag = FALSE;
+					touched = TRUE;
+				}
+				count++;
+				break;
+
+			case TT_ForceFixedWidth:
+				re->re_ForceFixed = tag->ti_Data;
+				count++;
+				break;
+		}
+	}
+	if (touched)
+		rebuild_render_matrix(re);
+	return count;
+}
+
+/* Identity style fields for stack RenderEnv used outside envlist. */
+void init_style_defaults(struct RenderEnv *re)
+{
+	re->re_SoftStyle = TT_SoftStyle_None;
+	re->re_Matrix.xx = 0x00010000;
+	re->re_Matrix.xy = 0;
+	re->re_Matrix.yx = 0;
+	re->re_Matrix.yy = 0x00010000;
+	re->re_EmboldenX = 0;
+	re->re_EmboldenY = 0;
+	re->re_ShearSin = 0;
+	re->re_ShearCos = 0x00010000;
+	/* IEEE 1.0 bit pattern — no float op / math lib needed for identity. */
+	{
+		union {
+			FLOAT f;
+			ULONG u;
+		} one;
+
+		one.u = 0x3F800000UL;
+		re->re_ScaleX = one.f;
+		re->re_ScaleY = one.f;
+	}
+	re->re_HaveMatrixTag = FALSE;
+	re->re_ForceFixed = 0;
+}
+
+/* Embolden strength in whole pixels from a 16.16 em fraction (OT_Embolden*). */
+static LONG embolden_smear_pixels(struct RenderEnv *re)
+{
+	ULONG amount;
+	ULONG ppem;
+	LONG smear;
+
+	amount = re->re_EmboldenX;
+	if (re->re_EmboldenY > amount)
+		amount = re->re_EmboldenY;
+	if (amount == 0)
+		return 0;
+
+	ppem = 0;
+	if (re->re_LoadedFont != NULL && re->re_LoadedFont->lf_Face != NULL &&
+		re->re_LoadedFont->lf_Face->size != NULL)
+		ppem = (ULONG)re->re_LoadedFont->lf_Face->size->metrics.y_ppem;
+	if (ppem == 0 && re->re_LoadedFont != NULL &&
+		re->re_LoadedFont->lf_CachedSize != NULL)
+		ppem = re->re_LoadedFont->lf_CachedSize->cs_PixelSize;
+	if (ppem == 0)
+		ppem = 1;
+
+	/* pixels ≈ (amount/65536) * ppem; round up so tiny embolden still shows. */
+	smear = (LONG)((amount * ppem + 0xFFFFUL) >> 16);
+	if (smear < 1)
+		smear = 1;
+	if (smear > 7)
+		smear = 7;
+	return smear;
+}
+
 struct CachedBitmap *get_glyph_bitmap(struct TTEngineBase *ttb, struct RenderEnv *re,
 	ULONG index)
 {
 	USESYSBASE;
 	struct CachedBitmap *cb;
 	FT_Face face;
+	struct LoadedFont *lf;
 	FT_Int32 load_flags;
 	char mode;
-	BOOL want_bold;
+	BOOL want_bold_gray;
+	BOOL want_bold_mono;
+	LONG smear;
+	FT_Matrix load_mx;
+	BOOL pushed;
+	ULONG cache_index;
 
-	face = re->re_LoadedFont->lf_Face;
-	want_bold = (re->re_SoftStyle & TT_SoftStyle_Bolded) != 0 &&
+	lf = re->re_LoadedFont;
+	face = lf->lf_Face;
+	smear = embolden_smear_pixels(re);
+	want_bold_gray = ((re->re_SoftStyle & TT_SoftStyle_Bolded) != 0 || smear > 0) &&
 		re->re_BitmapMode == ft_pixel_mode_grays;
-	mode = re->re_BitmapMode;
-	if (want_bold)
-		mode = (char)(re->re_BitmapMode | CB_MODE_BOLD);
+	want_bold_mono = ((re->re_SoftStyle & TT_SoftStyle_Bolded) != 0 || smear > 0) &&
+		re->re_BitmapMode == ft_pixel_mode_mono;
+	if (smear < 1 && (want_bold_gray || want_bold_mono))
+		smear = 1;
 
-	if (!(cb = cache_find_bitmap(ttb, re->re_LoadedFont->lf_CachedSize, index, mode)))
+	mode = re->re_BitmapMode;
+	if (want_bold_gray || want_bold_mono)
+		mode = (char)(re->re_BitmapMode | CB_MODE_BOLD |
+			((smear & 7) << CB_MODE_SMEAR_SHIFT));
+
+	/* Fold transform into the cache index so ScaleX/shear variants do not collide. */
+	cache_index = index;
+	if (re->re_Flags & REF_TRANSFORMED) {
+		ULONG h;
+
+		h = (ULONG)re->re_Matrix.xx ^ (ULONG)re->re_Matrix.xy ^
+			(ULONG)re->re_Matrix.yx ^ (ULONG)re->re_Matrix.yy;
+		h ^= (h >> 16);
+		cache_index = index | ((h & 0xFFFFUL) << 16) | 0x80000000UL;
+	}
+
+	if (!(cb = cache_find_bitmap(ttb, lf->lf_CachedSize, cache_index, mode)))
 	{
-		ObtainSemaphore(&re->re_LoadedFont->lf_Lock);
+		ObtainSemaphore(&lf->lf_Lock);
 
 		/* Hint for the mode we will render: mono loads on the AA path
 		 * wasted work and produced worse gray outlines on cache miss. */
@@ -485,19 +786,32 @@ struct CachedBitmap *get_glyph_bitmap(struct TTEngineBase *ttb, struct RenderEnv
 		else
 			load_flags = FT_LOAD_TARGET_NORMAL;
 
+		/* Push env matrix for this load; restore OpenFont soft-italic after. */
+		pushed = FALSE;
+		if (re->re_Flags & REF_TRANSFORMED) {
+			if (lf->lf_HasBaseMatrix) {
+				load_mx = lf->lf_BaseMatrix;
+				FT_Matrix_Multiply(&re->re_Matrix, &load_mx);
+			} else
+				load_mx = re->re_Matrix;
+			FT_Set_Transform(face, &load_mx, NULL);
+			pushed = TRUE;
+		}
+
 		if (!FT_Load_Glyph(face, index, load_flags))
 		{
+			/* Mono: outline embolden (SoftStyle_Bolded and/or Embolden*). */
+			if (want_bold_mono && face->glyph->format == ft_glyph_format_outline)
+				FT_GlyphSlot_Embolden(face->glyph);
+
 			if (!FT_Render_Glyph(face->glyph, re->re_RenderMode))
 			{
-				if (want_bold) {
+				if (want_bold_gray) {
 					FT_Bitmap smeared;
-					LONG smear;
 
-					smear = 1;
 					if (smear_gray_bitmap(ttb, &face->glyph->bitmap, &smeared, smear)) {
-						cb = cache_add_bitmap_copy(ttb,
-							re->re_LoadedFont->lf_CachedSize,
-							face->glyph, index, mode, &smeared,
+						cb = cache_add_bitmap_copy(ttb, lf->lf_CachedSize,
+							face->glyph, cache_index, mode, &smeared,
 							(WORD)face->glyph->bitmap_left,
 							(WORD)face->glyph->bitmap_top,
 							face->glyph->advance.x + (smear << 6),
@@ -505,23 +819,36 @@ struct CachedBitmap *get_glyph_bitmap(struct TTEngineBase *ttb, struct RenderEnv
 						FreePooled(ttb->ttb_MemPool, smeared.buffer,
 							(ULONG)smeared.rows * (ULONG)smeared.pitch);
 					} else {
-						/* Still key as bold so the next hit finds this entry. */
-						cb = cache_add_bitmap_copy(ttb,
-							re->re_LoadedFont->lf_CachedSize,
-							face->glyph, index, mode,
+						cb = cache_add_bitmap_copy(ttb, lf->lf_CachedSize,
+							face->glyph, cache_index, mode,
 							&face->glyph->bitmap,
 							(WORD)face->glyph->bitmap_left,
 							(WORD)face->glyph->bitmap_top,
 							face->glyph->advance.x,
 							face->glyph->advance.y);
 					}
+				} else if (want_bold_mono) {
+					cb = cache_add_bitmap_copy(ttb, lf->lf_CachedSize,
+						face->glyph, cache_index, mode,
+						&face->glyph->bitmap,
+						(WORD)face->glyph->bitmap_left,
+						(WORD)face->glyph->bitmap_top,
+						face->glyph->advance.x,
+						face->glyph->advance.y);
 				} else
-					cb = cache_add_bitmap(ttb, re->re_LoadedFont->lf_CachedSize,
-						face->glyph, index);
+					cb = cache_add_bitmap(ttb, lf->lf_CachedSize, face->glyph,
+						cache_index);
 			}
 		}
 
-		ReleaseSemaphore(&re->re_LoadedFont->lf_Lock);
+		if (pushed) {
+			if (lf->lf_HasBaseMatrix)
+				FT_Set_Transform(face, &lf->lf_BaseMatrix, NULL);
+			else
+				FT_Set_Transform(face, NULL, NULL);
+		}
+
+		ReleaseSemaphore(&lf->lf_Lock);
 	}
 	return cb;
 }
@@ -554,8 +881,8 @@ void pixmap_blit(struct CachedBitmap *scb, struct TT_Pixmap *dpm, LONG dx, LONG 
 	dststart = dpm->ttp_Data + dx + dy * dpm->ttp_Width;
 	src = scb->cb_Bitmap.buffer;
 
-	/* CB_MODE_BOLD is OR'd into pixel_mode for soft-style bold cache keys. */
-	switch (scb->cb_Bitmap.pixel_mode & ~CB_MODE_BOLD)
+	/* Bold/smear bits are OR'd into pixel_mode for cache keys only. */
+	switch (scb->cb_Bitmap.pixel_mode & ~(CB_MODE_BOLD | CB_MODE_SMEAR_MASK))
 	{
 		case ft_pixel_mode_grays:
 			for (yi = min_y; yi < max_y; yi++)
@@ -644,8 +971,8 @@ void get_string_pixmap(struct TTEngineBase *ttb, struct RenderEnv *re, struct
 	{
 		prev_char = cur_char;
 		cur_char = (*re->re_GetNextChar)(ttb, re, &string_pointer);
-		cur_char = FT_Get_Char_Index(face, cur_char);
-        
+		cur_char = tte_char_index(re->re_LoadedFont, cur_char);
+
 		if (prev_char && kerning && cur_char)
 		{
 			FT_Vector delta;
@@ -706,7 +1033,7 @@ void extent_loop(struct TTEngineBase *ttb, struct RenderEnv *re, APTR str, ULONG
 	{
 		prev_char = cur_char;
 		cur_char = (*re->re_GetNextChar)(ttb, re, &string_pointer);
-		cur_char = FT_Get_Char_Index(face, cur_char);
+		cur_char = tte_char_index(re->re_LoadedFont, cur_char);
 
 		if (prev_char && kerning && cur_char)
 		{
@@ -1274,6 +1601,11 @@ struct LoadedFont *fontlist_add(struct TTEngineBase *ttb, STRPTR name)
                 new_lf->lf_FullName.fn_Text = NULL;
                 new_lf->lf_OpenCnt = 0;
                 new_lf->lf_Flags = 0;
+                new_lf->lf_HasBaseMatrix = FALSE;
+                new_lf->lf_BaseMatrix.xx = 0x00010000;
+                new_lf->lf_BaseMatrix.xy = 0;
+                new_lf->lf_BaseMatrix.yx = 0;
+                new_lf->lf_BaseMatrix.yy = 0x00010000;
                 InitSemaphore(&new_lf->lf_Lock);
 
                 if ((new_lf->lf_Node.ln_Name = AllocPooled(ttb->ttb_MemPool, strlen(name) + 1)))
@@ -1374,8 +1706,27 @@ struct RenderEnv *envlist_add(struct TTEngineBase *ttb, struct RastPort *rp)
 		new_re->re_Matrix.xy = 0x00000000;
 		new_re->re_Matrix.yx = 0x00000000;
 		new_re->re_Matrix.yy = 0x00010000;
+		new_re->re_EmboldenX = 0;
+		new_re->re_EmboldenY = 0;
+		new_re->re_ShearSin = 0;
+		new_re->re_ShearCos = 0x00010000;
+		{
+			union {
+				FLOAT f;
+				ULONG u;
+			} one;
+
+			one.u = 0x3F800000UL;
+			new_re->re_ScaleX = one.f;
+			new_re->re_ScaleY = one.f;
+		}
+		new_re->re_HaveMatrixTag = FALSE;
 		new_re->re_Background = TT_Background_UseRastPort;
 		new_re->re_Foreground = TT_Foreground_UseRastPort;
+		new_re->re_LutPens = NULL;
+		new_re->re_LutPenCount = 0;
+		new_re->re_PrintMode = FALSE;
+		new_re->re_DestAlpha = TT_DestAlpha_UseRastPort;
 		new_re->re_CustomEncTable = NULL;
 		new_re->re_GammaCf = ttb->ttb_DefGamma;
 		new_re->re_ForceFixed = 0;
@@ -1617,6 +1968,43 @@ static BOOL load_database(struct TTEngineBase *ttb)
   }
 
 ///
+/// resolve_database_fixed()
+
+/* FILE FIXED= defaults to 0 and older databases omit it. Requester /
+ * ObtainFamilyList filters only look at TTFont.fixed — never at the open
+ * face — so probe post.isFixedPitch once FreeType is up and store it. */
+
+static void resolve_database_fixed(struct TTEngineBase *ttb)
+{
+	struct TTFamily *family;
+	struct TTFont *font;
+	FT_Face face;
+
+	if (ttb->ttb_FTLib == NULL)
+		return;
+
+	for (family = (struct TTFamily *)ttb->ttb_DataBase.lh_Head;
+	    family->node.ln_Succ;
+	    family = (struct TTFamily *)family->node.ln_Succ)
+	{
+		if (family->alias != NULL)
+			continue;
+		for (font = (struct TTFont *)family->faces.lh_Head;
+		    font->node.ln_Succ;
+		    font = (struct TTFont *)font->node.ln_Succ)
+		{
+			if (font->filepath == NULL)
+				continue;
+			face = NULL;
+			if (FT_New_Face(ttb->ttb_FTLib, font->filepath, 0, &face) != 0)
+				continue;
+			font->fixed = FT_IS_FIXED_WIDTH(face) ? TRUE : FALSE;
+			FT_Done_Face(face);
+		}
+	}
+}
+
+///
 /// dispose_database()
 
 void dispose_database(struct TTEngineBase *ttb)
@@ -1707,6 +2095,9 @@ static struct TTEngineBase *init_resources(struct TTEngineBase *ttb)
 		ttb->ttb_FTLib = NULL;
 		return NULL;
 	}
+
+	/* FIXED= in the database is optional; filter paths need a real flag. */
+	resolve_database_fixed(ttb);
 
 	{
 		ULONG i;
@@ -2037,31 +2428,53 @@ __ASM__ long LibReserved(void)
 
 STRPTR default_family_table[] = {"DEFAULT", NULL};
 
+/* Prefer Microsoft Symbol cmap (Wingdings/Webdings/Symbol). Returns TRUE if set. */
+static BOOL set_symbol_charmap(FT_Face face)
+{
+	WORD m;
+	FT_CharMap cm;
+
+	for (m = 0; m < face->num_charmaps; m++) {
+		cm = face->charmaps[m];
+		if (cm->platform_id == TT_PLATFORM_MICROSOFT &&
+			cm->encoding_id == TT_MS_ID_SYMBOL_CS)
+			return (FT_Set_Charmap(face, cm) == 0);
+	}
+	return FALSE;
+}
+
 static BOOL set_nonstandard_charmap(FT_Face face)
-  {
-    WORD m;
-    FT_CharMap cm;
+{
+	WORD m;
+	FT_CharMap cm;
 
-    for (m = 0; m < face->num_charmaps; m++)
-      {
-        cm = face->charmaps[m];
-        if (cm->platform_id == TT_PLATFORM_MICROSOFT && cm->encoding_id == TT_MS_ID_SYMBOL_CS)
-          {
-            return (FT_Set_Charmap(face, cm));
-          }
-      }
+	if (set_symbol_charmap(face))
+		return TRUE;
 
-    for (m = 0; m < face->num_charmaps; m++)
-      {
-        cm = face->charmaps[m];
-        if (cm->platform_id == TT_PLATFORM_MACINTOSH &&
-          cm->encoding_id == TT_APPLE_ID_DEFAULT)
-          {
-            return (FT_Set_Charmap(face, cm));
-          }
-      }
-    return FALSE;
-  }
+	for (m = 0; m < face->num_charmaps; m++) {
+		cm = face->charmaps[m];
+		if (cm->platform_id == TT_PLATFORM_MACINTOSH &&
+			cm->encoding_id == TT_APPLE_ID_DEFAULT)
+			return (FT_Set_Charmap(face, cm) == 0);
+	}
+	return FALSE;
+}
+
+/*
+ * Windows Symbol encoding: glyphs live at U+F020..U+F0FF. Typing Latin-1
+ * byte C looks up C|0xF000. FreeType 2.1.3 does not apply this bias itself.
+ */
+ULONG tte_char_index(struct LoadedFont *lf, ULONG code)
+{
+	FT_Face face;
+
+	if (lf == NULL || lf->lf_Face == NULL)
+		return 0;
+	face = lf->lf_Face;
+	if ((lf->lf_Flags & LFF_SYMBOL) != 0 && code <= 0xFFUL)
+		code |= 0xF000UL;
+	return (ULONG)FT_Get_Char_Index(face, code);
+}
 
 /* Synthetic fontlist / cache key for a RAM SFNT: "#AAAAAAAA/SSSSSSSS/IIIIIIII". */
 static void mem_face_key(STRPTR out, APTR base, ULONG bytes, LONG face_index)
@@ -2108,7 +2521,6 @@ static BOOL configure_opened_face(struct TTEngineBase *ttb, struct LoadedFont *l
 {
 	USELIB(UtilityBase, IUtility, UtilityIFace);
 	LONG asc;
-	LONG desc;
 	struct CachedFont *cf;
 	struct CachedSize *cs;
 	struct RenderEnv lre;
@@ -2127,7 +2539,11 @@ static BOOL configure_opened_face(struct TTEngineBase *ttb, struct LoadedFont *l
 	font_name_get(ttb, lf, TT_NAME_ID_FONT_SUBFAMILY);
 	font_name_get(ttb, lf, TT_NAME_ID_FULL_NAME);
 
-	if (!lf->lf_Face->charmap)
+	/* Symbol faces first even if FT already picked an empty Unicode cmap. */
+	lf->lf_Flags &= ~LFF_SYMBOL;
+	if (set_symbol_charmap(lf->lf_Face))
+		lf->lf_Flags |= LFF_SYMBOL;
+	else if (!lf->lf_Face->charmap)
 		set_nonstandard_charmap(lf->lf_Face);
 
 	if (!lf->lf_Face->charmap)
@@ -2143,7 +2559,17 @@ static BOOL configure_opened_face(struct TTEngineBase *ttb, struct LoadedFont *l
 		shr.yx = 0x00000000;
 		shr.yy = 0x00010000;
 		FT_Set_Transform(lf->lf_Face, &shr, NULL);
+		lf->lf_BaseMatrix = shr;
+		lf->lf_HasBaseMatrix = TRUE;
 		lf->lf_Node.ln_Name[0] = '/';
+	}
+	else
+	{
+		lf->lf_HasBaseMatrix = FALSE;
+		lf->lf_BaseMatrix.xx = 0x00010000;
+		lf->lf_BaseMatrix.xy = 0;
+		lf->lf_BaseMatrix.yx = 0;
+		lf->lf_BaseMatrix.yy = 0x00010000;
 	}
 
 	FT_Set_Pixel_Sizes(lf->lf_Face, 0, size);
@@ -2171,9 +2597,15 @@ static BOOL configure_opened_face(struct TTEngineBase *ttb, struct LoadedFont *l
 		lf->lf_Face->units_per_EM - 1) /
 		lf->lf_Face->units_per_EM;
 
-	asc = (lf->lf_Face->size->metrics.ascender + 0x1F) >> 6;
-	desc = (0x1F - lf->lf_Face->size->metrics.descender) >> 6;
-	lf->lf_Ascender = asc + ((size - (asc + desc)) >> 1);
+	/* Keep the FreeType baseline. Centering (asc+desc) inside 'size'
+	 * used to shift the baseline up on faces with deep descenders, so
+	 * glyphs with tails looked pushed into the top of the line cell. */
+	asc = (lf->lf_Face->size->metrics.ascender + 63) >> 6;
+	if (asc < 1)
+		asc = 1;
+	if (asc >= size)
+		asc = (size > 1) ? (size - 1) : size;
+	lf->lf_Ascender = asc;
 	lf->lf_Descender = size - lf->lf_Ascender;
 
 	lf->lf_UnderPos = (lf->lf_Face->underline_position * lf->lf_Face->size->metrics.y_scale >> 22) + 1;
@@ -2189,11 +2621,7 @@ static BOOL configure_opened_face(struct TTEngineBase *ttb, struct LoadedFont *l
 	set_encoding_callback(ttb, &lre);
 	lre.re_Transparency = 0;
 	lre.re_Flags = 0;
-	lre.re_SoftStyle = TT_SoftStyle_None;
-	lre.re_Matrix.xx = 0x00010000;
-	lre.re_Matrix.xy = 0x00000000;
-	lre.re_Matrix.yx = 0x00000000;
-	lre.re_Matrix.yy = 0x00010000;
+	init_style_defaults(&lre);
 	antialias_off(&lre);
 
 	extent_loop(ttb, &lre, "x", 1);
@@ -2209,6 +2637,14 @@ static BOOL configure_opened_face(struct TTEngineBase *ttb, struct LoadedFont *l
 
 	extent_loop(ttb, &lre, "gpyj_", 5);
 	lf->lf_RealDescender = lre.re_TextExtent.te_Extent.MaxY + 1;
+
+	/* BBox can understate the ink box; AMIGAMETRICS clips to MaxTop/Bottom. */
+	if (lf->lf_AccentedAscender > lf->lf_MaxTop)
+		lf->lf_MaxTop = lf->lf_AccentedAscender;
+	if (lf->lf_RealAscender > lf->lf_MaxTop)
+		lf->lf_MaxTop = lf->lf_RealAscender;
+	if (lf->lf_RealDescender > lf->lf_MaxBottom)
+		lf->lf_MaxBottom = lf->lf_RealDescender;
 
 	if (FT_IS_FIXED_WIDTH(lf->lf_Face))
 		lf->lf_Width = lre.re_TextExtent.te_Width / 5;
@@ -2822,15 +3258,15 @@ __ASM__ __SAVE_DS__ void tt_Text(__REG__(a6, struct TTEngineBase *ttb), __REG__(
 *       TT_Window - (struct Window*) - useful shortcut for TT_ColorMap,
 *         automatically sets window ColorMap.
 *
-*       TT_Antialias - (BOOL) - controls antialiasing (on, off or
-*         automatic):
-*         TT_Antialias_Off - turns antialias off
-*         TT_Antialias_On - turns antialias on
-*         TT_Antialias_Auto (default) - antialias state depends on font
-*           size. Typically sizes of 9 or less pixels are antialiased, sizes
-*           from 10 to 19 pixels are not antialiased, sizes of 20 of more
-*           pixels are antialiased. These settings can be changed in the font
-*           database separately for every font face.
+*       TT_Antialias - controls antialiasing (on, off or automatic):
+*         TT_Antialias_Off - hard mono bitmaps on every destination
+*         TT_Antialias_On - gray coverage; alphablend on 15-bit+ RGB,
+*           ordered dither (or TT_LutPens ramp) on LUT/planar
+*         TT_Antialias_Auto (default) - Off in the SMOOTHSMALL..SMOOTHBIG
+*           size band, On outside it. Database can change the band per face.
+*       TT_LutPens / TT_LutPenCount - optional UBYTE pen ramp for LUT blit
+*         (pens[0] lightest .. pens[n-1] FG). Count < 2 → Bayer dither on
+*         APen. Caller owns the array while the RastPort env is live.
 *
 *       TT_Encoding - selects font encoding table to be used:
 *         TT_Encoding_Default - loads encoding table from "ENV:ttfcodepage"
@@ -2886,6 +3322,18 @@ __ASM__ __SAVE_DS__ void tt_Text(__REG__(a6, struct TTEngineBase *ttb), __REG__(
 *           overstriked double line. Combining it with TT_Overstriked gives
 *           one thick line.
 *         TT_SoftStyle_Bolded (V7.4) - algorithmic smear bold (cached).
+*
+*       TT_EmboldenX / TT_EmboldenY (V7.4) - 16.16 fraction of the em, same
+*         encoding as diskfont OT_EmboldenX/Y. Non-zero values request
+*         synthetic bold (gray: cached smear; mono: FT_GlyphSlot_Embolden).
+*
+*       TT_ShearSin / TT_ShearCos (V7.4) - 16.16 shear factors matching
+*         diskfont OT_ShearSin/Cos. Combined with ScaleX/ScaleY into the
+*         render matrix unless TT_Matrix is set.
+*
+*       TT_Matrix (V7.4) - pointer to struct TT_MatrixData (four 16.16
+*         values). When non-NULL, overrides ScaleX/ScaleY/ShearSin/ShearCos.
+*         NULL clears the override and rebuilds from scale/shear.
 *
 *       TT_Foreground - allows for using direct RGB value of foreground color
 *         instead of RastPort 'A' pen. On LUT screens this tag will be
@@ -2972,7 +3420,6 @@ __ASM__ __SAVE_DS__ ULONG tt_SetAttrsA(__REG__(a6, struct TTEngineBase *ttb), __
 
 	struct RenderEnv *re;
 	struct TagItem *tag, *tagptr = taglist;
-	struct TransformInfo ti;
 	ULONG count = 0;
 	BOOL custom_encoding = FALSE;
 
@@ -2981,11 +3428,8 @@ __ASM__ __SAVE_DS__ ULONG tt_SetAttrsA(__REG__(a6, struct TTEngineBase *ttb), __
 		if (!(re = envlist_add(ttb, rp))) return 0;
 	}
 
-	ti.ti_RenderEnv = re;
-	ti.ti_ScaleX = 1.0;
-	ti.ti_ScaleY = 1.0;
-	ti.ti_Shear = 0.0;
-	ti.ti_Rotate = 0.0;
+	/* Scale/shear/embolden/matrix/softstyle/forcefixed — shared with glyph APIs. */
+	count += apply_style_tags(ttb, re, taglist);
 
 	while ((tag = NextTagItem(&tagptr)))
 	{
@@ -3011,10 +3455,26 @@ __ASM__ __SAVE_DS__ ULONG tt_SetAttrsA(__REG__(a6, struct TTEngineBase *ttb), __
 				count++;
 			break;
 
+			case TT_LutPens:
+				re->re_LutPens = (UBYTE *)tag->ti_Data;
+				count++;
+			break;
+
+			case TT_LutPenCount:
+				re->re_LutPenCount = tag->ti_Data;
+				count++;
+			break;
+
 			case TT_Encoding:
 				if (!custom_encoding)
 				{
-					re->re_Encoding = tag->ti_Data;
+					/* MorphOS System_UTF8 → UTF-8; System → Default on OS3. */
+					if ((LONG)tag->ti_Data == TT_Encoding_System_UTF8)
+						re->re_Encoding = TT_Encoding_UTF8;
+					else if ((LONG)tag->ti_Data == TT_Encoding_System)
+						re->re_Encoding = TT_Encoding_Default;
+					else
+						re->re_Encoding = tag->ti_Data;
 					if (set_encoding_callback(ttb, re)) count++;
 				}
 			break;
@@ -3032,12 +3492,21 @@ __ASM__ __SAVE_DS__ ULONG tt_SetAttrsA(__REG__(a6, struct TTEngineBase *ttb), __
 			break;
 
 			case TT_Transparency:
-				re->re_Transparency = (UBYTE)tag->ti_Data;
+				/* MorphOS UseRastPort sentinel: treat as fully opaque for now. */
+				if (tag->ti_Data == TT_Transparency_UseRastPort)
+					re->re_Transparency = 0;
+				else
+					re->re_Transparency = (UBYTE)tag->ti_Data;
 				count++;
 			break;
 
-			case TT_SoftStyle:
-				re->re_SoftStyle = tag->ti_Data &0xFFFF;
+			case TT_PrintMode:
+				re->re_PrintMode = tag->ti_Data ? TRUE : FALSE;
+				count++;
+			break;
+
+			case TT_DestAlpha:
+				re->re_DestAlpha = tag->ti_Data;
 				count++;
 			break;
 
@@ -3060,11 +3529,6 @@ __ASM__ __SAVE_DS__ ULONG tt_SetAttrsA(__REG__(a6, struct TTEngineBase *ttb), __
 			case TT_DiskFontMetrics:
 				if (tag->ti_Data) re->re_Flags |= REF_AMIGAMETRICS;
 				else re->re_Flags &= ~REF_AMIGAMETRICS;
-				count++;
-			break;
-
-			case TT_ForceFixedWidth:
-				re->re_ForceFixed = tag->ti_Data;
 				count++;
 			break;
 		}
@@ -3368,6 +3832,16 @@ __ASM__ __SAVE_DS__ ULONG tt_GetAttrsA(__REG__(a6, struct TTEngineBase *ttb), __
 					*(ULONG*)current_tag->ti_Data = re->re_GammaCf;
 					tag_counter++;
 				break;
+
+				case TT_PrintMode:
+					*(ULONG*)current_tag->ti_Data = re->re_PrintMode;
+					tag_counter++;
+				break;
+
+				case TT_DestAlpha:
+					*(ULONG*)current_tag->ti_Data = re->re_DestAlpha;
+					tag_counter++;
+				break;
 			}
 		}
 	}
@@ -3450,6 +3924,126 @@ __ASM__ __SAVE_DS__ ULONG tt_TextLength(__REG__(a6, struct TTEngineBase *ttb), _
 		}
 	}
 	return 0;
+}
+
+///
+/// tt_CharPositions()
+
+/****** ttengine.library/TT_CharPositions ***********************************
+*
+*   NAME
+*       TT_CharPositions -- Per-character x positions and string width.
+*         (MorphOS LVO; amigazen V7.5)
+*
+*   SYNOPSIS
+*       length = TT_CharPositions(rastport, string, count, positions)
+*                                 A1        A0      D0     A2
+*
+*       ULONG TT_CharPositions (struct RastPort*, APTR, ULONG, FLOAT *);
+*
+*   FUNCTION
+*       Like TT_TextLength(), but also fills positions[i] with the pixel x
+*       of character i (after kerning, before that glyph's advance). Values
+*       are IEEE single floats. positions may be NULL to act as TextLength.
+*
+*****************************************************************************
+*
+*/
+
+#ifdef __amigaos4__
+
+ULONG VARARGS68K _TTEngine_TT_CharPositions(struct TTEngineIFace *Self,
+	struct RastPort * rp,
+	APTR string,
+	ULONG count,
+	FLOAT *positions)
+{
+	struct TTEngineBase *ttb = (struct TTEngineBase*)Self->Data.LibBase;
+
+#elif __MORPHOS__
+
+ULONG tt_CharPositions(void)
+{
+	struct TTEngineBase *ttb = (struct TTEngineBase*)REG_A6;
+	struct RastPort *rp = (struct RastPort*)REG_A1;
+	APTR string = (APTR)REG_A0;
+	ULONG count = REG_D0;
+	FLOAT *positions = (FLOAT *)REG_A2;
+
+#else
+
+__ASM__ __SAVE_DS__ ULONG tt_CharPositions(
+	__REG__(a6, struct TTEngineBase *ttb),
+	__REG__(a1, struct RastPort *rp),
+	__REG__(a0, APTR string),
+	__REG__(d0, ULONG count),
+	__REG__(a2, FLOAT *positions))
+{
+
+#endif
+
+	struct RenderEnv *re;
+	UBYTE *string_pointer;
+	ULONG i, prev_char, cur_char;
+	LONG xpos;
+	BOOL kerning;
+	FT_Face face;
+	struct CachedBitmap *cb;
+	union {
+		FLOAT f;
+		ULONG u;
+	} conv;
+#ifndef __amigaos4__
+	/* IEEESPFlt needs MathIeeeSingBasBase in A6 (SAS/C / classic). */
+	USELIB(MathIeeeSingBasBase, 0, 0);
+#endif
+
+	re = envlist_find(ttb, rp);
+	if (re == NULL || re->re_LoadedFont == NULL)
+		return 0;
+
+	set_render_mode(ttb, re);
+	face = re->re_LoadedFont->lf_Face;
+	kerning = FT_HAS_KERNING(face);
+	if (re->re_ForceFixed)
+		kerning = FALSE;
+
+	string_pointer = string;
+	prev_char = 0;
+	cur_char = 0;
+	xpos = 0;
+	re->re_UnicodeInitial = TRUE;
+
+	for (i = 0; i < count; i++) {
+		prev_char = cur_char;
+		cur_char = (*re->re_GetNextChar)(ttb, re, &string_pointer);
+		cur_char = tte_char_index(re->re_LoadedFont, cur_char);
+
+		if (prev_char && kerning && cur_char) {
+			FT_Vector delta;
+			FT_Get_Kerning(face, prev_char, cur_char, ft_kerning_unfitted, &delta);
+			xpos += delta.x;
+		}
+
+		if (positions != NULL) {
+			/* Pixel x of this glyph origin; IEEE via mathieeesingbas. */
+#ifndef __amigaos4__
+			conv.u = IEEESPFlt(xpos >> 6);
+			positions[i] = conv.f;
+#else
+			positions[i] = (FLOAT)(xpos >> 6);
+#endif
+		}
+
+		if ((cb = get_glyph_bitmap(ttb, re, cur_char))) {
+			if (FT_IS_FIXED_WIDTH(face))
+				xpos += face->size->metrics.max_advance;
+			else
+				xpos += cb->cb_AdvanceX;
+		}
+	}
+
+	return (ULONG)(xpos >> 6);
 }
 
 ///
@@ -3786,15 +4380,8 @@ __ASM__ __SAVE_DS__ ULONG tt_TextFit(__REG__(a6, struct TTEngineBase *ttb), __RE
 *       always the same as pixmap width and pixmap data size is equal to width
 *       * height. The function accepts following tags:
 *
-*       TT_Antialias - (BOOL) - controls antialiasing (on, off or
-*         automatic):
-*         TT_Antialias_Off - turns antialias off
-*         TT_Antialias_On - turns antialias on
-*         TT_Antialias_Auto (default) - antialias state depends on font
-*           size. Typically sizes of 9 or less pixels are antialiased, sizes
-*           from 10 to 19 pixels are not antialiased, sizes of 20 of more
-*           pixels are antialiased. These settings can be changed in the font
-*           database separately for every font face.
+*       TT_Antialias - same meanings as TT_SetAttrsA() (Off / On / Auto).
+*         Gray pixmaps when On; mono when Off.
 *
 *       TT_Encoding - selects font encoding table to be used:
 *         TT_Encoding_Default - loads encoding table from "ENV:ttfcodepage"
@@ -3964,12 +4551,8 @@ __ASM__ __SAVE_DS__ struct TT_Pixmap *tt_GetPixmapA(
 
 		set_encoding_callback(ttb, &lre);
 		lre.re_Transparency = 0;
-		lre.re_SoftStyle = GetTagData(TT_SoftStyle, TT_SoftStyle_None, taglist);
-		lre.re_Matrix.xx = 0x00010000;
-		lre.re_Matrix.xy = 0x00000000;
-		lre.re_Matrix.yx = 0x00000000;
-		lre.re_Matrix.yy = 0x00010000;
-		lre.re_ForceFixed = GetTagData(TT_ForceFixedWidth, 0, taglist);
+		init_style_defaults(&lre);
+		apply_style_tags(ttb, &lre, taglist);
 
 		/* determine antialias, render mode, bitmap mode */
 
@@ -4084,36 +4667,35 @@ __ASM__ __SAVE_DS__ void tt_FreePixmap(
 }
 
 ///
-/// tt_DoneRastPort()
+/// tt_ReleaseRastPort()
 
-/****** ttengine.library/TT_DoneRastPort ************************************
+/****** ttengine.library/TT_ReleaseRastPort *********************************
 *
 *   NAME
-*       TT_DoneRastPort -- Releases TTEngine resources associated to a
-*         RastPort. (V5)
+*       TT_ReleaseRastPort -- Free TTEngine's private state for a RastPort. (V5)
+*         (MorphOS name TT_DoneRastPort is a header alias for the same LVO)
 *
 *   SYNOPSIS
-*       TT_DoneRastPort (rastport)
-*                        A1
+*       TT_ReleaseRastPort (rastport)
+*                           A1
 *
-*       VOID TT_DoneRastPort (struct RastPort*);
+*       VOID TT_ReleaseRastPort (struct RastPort*);
 *
 *   FUNCTION
-*       Frees internal TTEngine resources associated with a RastPort.
-*       TTEngine creates rendering environment for every RastPort at first
-*       call of TT_SetFont() or TT_SetAttrs() for this RastPort. You should
-*       free this environment before disposing RastPort (typically before
-*       closing a window or screen). Leaving rendering environment not freed
-*       has two drawbacks. Firstly it causes memory leak, this memory is
-*       recovered however when ttengine.library is expunged. Secondly it is
-*       possible that a new RastPort will be created at the same address as
-*       disposed one. Then TTEngine will not create new rendering context but
-*       use old instead, which can lead to some unexpected behaviour.
+*       graphics.library text is OpenFont / SetFont / Text / CloseFont —
+*       the RastPort is not Obtained or Released. TTEngine mirrors that
+*       for drawing (TT_OpenFont / TT_SetFont / TT_Text / TT_CloseFont)
+*       but also keeps a side table of render envs keyed by RastPort
+*       pointer (pixmap, blend buffer). This call frees that side-table
+*       entry. It does not free or dispose the RastPort itself.
+*
+*       Call it before CloseWindow() / CloseScreen() / DeleteLayer() (or
+*       any other dispose of that RastPort). NULL is safe. Skipping it
+*       leaks until library expunge, and a later RastPort at the same
+*       address can pick up a stale env.
 *
 *   INPUTS
-*       rastport - pointer to RastPort. Rendering environment for this
-*         RastPort will be disposed. Can be NULL, in the case function does
-*         nothing.
+*       rastport - RastPort that was used with TT_SetFont / TT_Text, or NULL.
 *
 *   RESULT
 *       none
@@ -4121,21 +4703,21 @@ __ASM__ __SAVE_DS__ void tt_FreePixmap(
 *   EXAMPLE
 *       font = TT_OpenFont( \* tags *\ );
 *       window = OpenWindowTags(NULL, \* tags *\);
-*       TT_SetFont(rport, font);   \* environment is created here *\
+*       TT_SetFont(rport, font);
 *       TT_SetAttrs(rport, TT_Window, window, \* ... *\);
-*
-*       \* you can call TT_SetAttrs() and TT_SetFont() as many times *\
-*       \* as you want *\
-*
-*       TT_DoneRastPort(rport);   \* environment is disposed *\
-*       CloseWindow(window);      \* RastPort is disposed *\
+*       TT_Text(rport, "Hi", 2);
+*       TT_ReleaseRastPort(rport); \* free env; not CloseFont *\
+*       TT_CloseFont(font);
+*       CloseWindow(window);
 *
 *   NOTES
-*
-*   BUGS
+*       Not an Obtain/Release pair for the RastPort (that is pens:
+*       ObtainPen / ReleasePen). Headers #define TT_DoneRastPort to
+*       TT_ReleaseRastPort for MorphOS source compatibility (same LVO).
 *
 *   SEE ALSO
-*       TT_SetAttrsA(), TT_SetFont()
+*       TT_SetFont(), TT_CloseFont(), graphics.library/SetFont(),
+*       graphics.library/CloseFont()
 *
 ****************************************************************************
 *
@@ -4143,20 +4725,20 @@ __ASM__ __SAVE_DS__ void tt_FreePixmap(
 
 #ifdef __amigaos4__
 
-VOID VARARGS68K _TTEngine_TT_DoneRastPort(struct TTEngineIFace *Self, struct RastPort *rp)
+VOID VARARGS68K _TTEngine_TT_ReleaseRastPort(struct TTEngineIFace *Self, struct RastPort *rp)
 {
 	struct TTEngineBase *ttb = (struct TTEngineBase*)Self->Data.LibBase;
 
 #elif __MORPHOS__
 
-void tt_DoneRastPort(void)
+void tt_ReleaseRastPort(void)
 {
 	struct TTEngineBase *ttb = (struct TTEngineBase*)REG_A6;
 	struct RastPort *rp = (struct RastPort*)REG_A1;
 
 #else
 
-__ASM__ __SAVE_DS__ void tt_DoneRastPort(
+__ASM__ __SAVE_DS__ void tt_ReleaseRastPort(
 	__REG__(a6, struct TTEngineBase *ttb),
 	__REG__(a1, struct RastPort *rp))
 {
@@ -4313,7 +4895,7 @@ __ASM__ __SAVE_DS__ void tt_DoneRastPort(
 *                  {
 *                     \* use the font *\
 *                  }
-*                TT_DoneRastPort(rp);
+*                TT_ReleaseRastPort(rp);
 *             }
 *           TT_CloseFont(font);
 *         }

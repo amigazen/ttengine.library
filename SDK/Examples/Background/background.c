@@ -231,7 +231,7 @@ int Main (void)
                   }
                 else PutStr("Font open failed.\n");
 
-                TT_DoneRastPort(rp);
+                TT_ReleaseRastPort(rp);
                 CloseWindow(win);
               }
             free_font_name(fontname);

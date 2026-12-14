@@ -332,4 +332,13 @@ v 7.3 (14.7.2026)
    - Added CLI TTEngineTest harness.
    - Fixed FreeType error enums and libcall glue for SAS/C.
 
+v 7.4 (23.11.2026)
+
+   - TT_FontMemory / TT_FontMemorySize / TT_FaceIndex open SFNT from RAM.
+   - TT_GetGlyphMetricsA, TT_GetGlyphMapA / TT_FreeGlyphMap, TT_GetKerning.
+   - TT_SoftStyle_Bolded (cached algorithmic smear bold).
+   - TT_ScaleY, TT_EmboldenX/Y, TT_ShearSin/Cos, TT_Matrix; ScaleX wired to
+     the FreeType render matrix (diskfont-compatible algorithmic style).
+   - Faster AA path: blend LUT, shared ARGB buffer pool, direct 32-bit blit.
+
 

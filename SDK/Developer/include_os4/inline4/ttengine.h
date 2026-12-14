@@ -62,7 +62,8 @@
 #define TT_GetPixmap(font, string, ...) ITTEngine->TT_GetPixmap(font, string, __VA_ARGS__) 
 #endif
 #define TT_FreePixmap(pixmap) ITTEngine->TT_FreePixmap(pixmap) 
-#define TT_DoneRastPort(rp) ITTEngine->TT_DoneRastPort(rp) 
+#define TT_ReleaseRastPort(rp) ITTEngine->TT_ReleaseRastPort(rp) 
+#define TT_DoneRastPort TT_ReleaseRastPort
 #define TT_AllocRequest() ITTEngine->TT_AllocRequest() 
 #define TT_RequestA(request, taglist) ITTEngine->TT_RequestA(request, taglist) 
 #if !defined(__cplusplus) && (__GNUC__ >= 3    \
@@ -78,5 +79,10 @@
 #define TT_ObtainFamilyList(...) ITTEngine->TT_ObtainFamilyList(__VA_ARGS__) 
 #endif
 #define TT_FreeFamilyList(list) ITTEngine->TT_FreeFamilyList(list) 
+#define TT_CharPositions(rp, string, count, positions) ITTEngine->TT_CharPositions(rp, string, count, positions) 
+#define TT_GetGlyphMetricsA(font, code, out, taglist) ITTEngine->TT_GetGlyphMetricsA(font, code, out, taglist) 
+#define TT_GetKerning(font, code1, code2) ITTEngine->TT_GetKerning(font, code1, code2) 
+#define TT_GetGlyphMapA(font, code, taglist) ITTEngine->TT_GetGlyphMapA(font, code, taglist) 
+#define TT_FreeGlyphMap(map) ITTEngine->TT_FreeGlyphMap(map) 
 
 #endif /* INLINE4_TTENGINE_H */

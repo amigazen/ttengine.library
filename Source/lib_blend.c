@@ -67,7 +67,7 @@ void get_rp_bgcolor(struct TTEngineBase *ttb, struct RenderEnv *re, struct Rgb *
 }
 
 //==========================================================================================================================================================
-// expand_render_buffer() — kept for DoneRastPort / env-owned buffer fallback
+// expand_render_buffer() — kept for ReleaseRastPort / env-owned buffer fallback
 //==========================================================================================================================================================
 
 static BOOL expand_render_buffer(struct TTEngineBase *ttb, struct RenderEnv *re, ULONG new_size)
@@ -567,6 +567,46 @@ VOID blend_jam2_xor(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct Rende
   }
 
 ///
+/// lut_plot_coverage() — gray coverage → APen dither or LutPens ramp
+
+/* 4×4 ordered dither thresholds scaled to 0..255. */
+static const UBYTE tte_bayer4[4][4] = {
+	{  0, 128,  32, 160 },
+	{192,  64, 224,  96 },
+	{ 48, 176,  16, 144 },
+	{240, 112, 208,  80 }
+};
+
+/* Needs ttb so SAS/C proto macros see GfxBase via USELIB. */
+static void lut_plot_coverage(struct TTEngineBase *ttb, struct RastPort *rp,
+	LONG x, LONG y, ULONG ix, ULONG iy, UBYTE cover, UBYTE *pens,
+	ULONG pencount, BOOL invert)
+{
+	USELIB(GfxBase, IGraphics, GraphicsIFace);
+	UBYTE thr;
+	ULONG idx;
+
+	if (invert)
+		cover = (UBYTE)(255 - cover);
+	if (cover == 0)
+		return;
+
+	if (pens != NULL && pencount >= 2) {
+		/* pens[0] ≈ background / lightest, pens[n-1] = foreground. */
+		idx = ((ULONG)cover * (pencount - 1) + 127UL) / 255UL;
+		if (idx >= pencount)
+			idx = pencount - 1;
+		SetAPen(rp, pens[idx]);
+		WritePixel(rp, x + (LONG)ix, y + (LONG)iy);
+		return;
+	}
+
+	thr = tte_bayer4[iy & 3][ix & 3];
+	if (cover > thr)
+		WritePixel(rp, x + (LONG)ix, y + (LONG)iy);
+}
+
+///
 /// draw_jam1()
 
 VOID draw_jam1(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct RenderEnv *re,
@@ -577,32 +617,34 @@ VOID draw_jam1(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct RenderEnv 
     UBYTE *src;
     struct RastPort *rp = re->re_TargetRPort;
     ULONG mode;
+    ULONG fgpen;
+    BOOL invert;
+    UBYTE *pens;
+    ULONG pencount;
 
     src = px->ttp_Data;
+    fgpen = GetAPen(rp);
+    pens = re->re_LutPens;
+    pencount = re->re_LutPenCount;
+    mode = GetDrMd(rp);
+    invert = (mode & INVERSVID) ? TRUE : FALSE;
+    if (invert)
+      SetDrMd(rp, mode & ~INVERSVID);
 
-    if ((mode = GetDrMd(rp)) & INVERSVID)
+    /* Dither uses current APen; ramp path sets pens inside the helper. */
+    SetAPen(rp, fgpen);
+    for (iy = 0; iy < px->ttp_Height; iy++)
       {
-        SetDrMd(rp, mode & ~INVERSVID);
-        for (iy = 0; iy < px->ttp_Height; iy++)
+        for (ix = 0; ix < px->ttp_Width; ix++)
           {
-            for (ix = 0; ix < px->ttp_Width; ix++)
-              {
-                if (!*src++) WritePixel(rp, x + ix, y + iy);
-              }
-          }
-        SetDrMd(rp, mode);
-      }
-    else
-      {
-        for (iy = 0; iy < px->ttp_Height; iy++)
-          {
-            for (ix = 0; ix < px->ttp_Width; ix++)
-              {
-
-                if (*src++) WritePixel(rp, x + ix, y + iy);
-              }
+            lut_plot_coverage(ttb, rp, x, y, ix, iy, *src++, pens, pencount,
+              invert);
           }
       }
+
+    SetAPen(rp, fgpen);
+    if (invert)
+      SetDrMd(rp, mode);
   }
 
 ///
@@ -616,41 +658,36 @@ VOID draw_jam2(struct TTEngineBase *ttb, struct TT_Pixmap *px, struct RenderEnv 
     ULONG ix, iy;
     UBYTE *src;
     struct RastPort *rp = re->re_TargetRPort;
+    BOOL invert;
+    UBYTE *pens;
+    ULONG pencount;
 
-    /* draw background first */
-
+    /* Opaque cell: BPen fill, then coverage → FG dither/ramp. */
     pen = GetAPen(rp);
     SetAPen(rp, GetBPen(rp));
     RectFill(rp, x, y, x + px->ttp_Width - 1, y + px->ttp_Height - 1);
     SetAPen(rp, pen);
 
-    /* plotting pixmap using RastPort foreground color */
-
     src = px->ttp_Data;
+    pens = re->re_LutPens;
+    pencount = re->re_LutPenCount;
+    mode = GetDrMd(rp);
+    invert = (mode & INVERSVID) ? TRUE : FALSE;
+    if (invert)
+      SetDrMd(rp, mode & ~INVERSVID);
 
-    if ((mode = GetDrMd(rp)) & INVERSVID)
+    for (iy = 0; iy < px->ttp_Height; iy++)
       {
-        SetDrMd(rp, mode & ~INVERSVID);
-        for (iy = 0; iy < px->ttp_Height; iy++)
+        for (ix = 0; ix < px->ttp_Width; ix++)
           {
-            for (ix = 0; ix < px->ttp_Width; ix++)
-              {
-                if (!*src++) WritePixel(rp, x + ix, y + iy);
-              }
-          }
-        SetDrMd(rp, mode);
-      }
-    else
-      {
-        for (iy = 0; iy < px->ttp_Height; iy++)
-          {
-            for (ix = 0; ix < px->ttp_Width; ix++)
-              {
-
-                if (*src++) WritePixel(rp, x + ix, y + iy);
-              }
+            lut_plot_coverage(ttb, rp, x, y, ix, iy, *src++, pens, pencount,
+              invert);
           }
       }
+
+    SetAPen(rp, pen);
+    if (invert)
+      SetDrMd(rp, mode);
   }
 
 ///

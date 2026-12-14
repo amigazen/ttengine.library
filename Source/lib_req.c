@@ -379,7 +379,7 @@ void redraw_preview(struct TTEngineBase *ttb, struct ReqData *rd)
         Move(rd->window->RPort, rd->pvclip.MinX + 3, rd->pvclip.MaxY - 6);
         SetAPen(rd->window->RPort, 1);
         TT_Text(rd->window->RPort, "The quick brown fox jumps over lazy dog.", 40);
-        TT_DoneRastPort(rd->window->RPort);
+        TT_ReleaseRastPort(rd->window->RPort);
         TT_CloseFont(ttfont);
       }
       InstallClipRegion(rd->window->WLayer, old);

@@ -330,7 +330,7 @@ int main (void)
                         ReleasePen(win->WScreen->ViewPort.ColorMap, BPen2);
 //                        ReleasePen(win->WScreen->ViewPort.ColorMap, MPen);
 //                        ReleasePen(win->WScreen->ViewPort.ColorMap, FPen);
-                        TT_DoneRastPort(rp);
+                        TT_ReleaseRastPort(rp);
                         CloseWindow(win);
                       }
                     TT_CloseFont(font);

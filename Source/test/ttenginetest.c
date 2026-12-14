@@ -70,7 +70,7 @@ static void print_api_map(void)
 {
 	printf("Public API under test (ttengine.library V7):\n");
 	printf("  TT_OpenFontA / TT_CloseFont\n");
-	printf("  TT_SetFont / TT_DoneRastPort\n");
+	printf("  TT_SetFont / TT_ReleaseRastPort\n");
 	printf("  TT_SetAttrsA / TT_GetAttrsA\n");
 	printf("  TT_Text / TT_TextLength / TT_TextExtent / TT_TextFit\n");
 	printf("  TT_GetPixmapA / TT_FreePixmap\n");
@@ -286,7 +286,7 @@ static BOOL create_rastport(void)
 static void destroy_rastport(void)
 {
 	if (g_rp_ready) {
-		TT_DoneRastPort(&g_rp);
+		TT_ReleaseRastPort(&g_rp);
 		g_rp_ready = FALSE;
 	}
 	if (g_bm != NULL) {
@@ -369,14 +369,14 @@ static void test_null_safety(void)
 {
 	suite_begin("NULL / no-op safety",
 		"Documented NULL-tolerant cleanup paths must not crash",
-		"TT_CloseFont, TT_DoneRastPort, TT_FreePixmap, "
+		"TT_CloseFont, TT_ReleaseRastPort, TT_FreePixmap, "
 		"TT_FreeFamilyList, TT_FreeRequest, TT_RequestA");
 
 	TT_CloseFont(NULL);
 	expect_true("TT_CloseFont(NULL) returned", TRUE);
 
-	TT_DoneRastPort(NULL);
-	expect_true("TT_DoneRastPort(NULL) returned", TRUE);
+	TT_ReleaseRastPort(NULL);
+	expect_true("TT_ReleaseRastPort(NULL) returned", TRUE);
 
 	TT_FreePixmap(NULL);
 	expect_true("TT_FreePixmap(NULL) returned", TRUE);
@@ -487,7 +487,7 @@ static void test_open_setfont(void)
 
 	suite_begin("Open / SetFont / Close",
 		"Open a face, attach to RastPort, then close cleanly",
-		"TT_OpenFontA, TT_SetFont, TT_CloseFont, TT_DoneRastPort");
+		"TT_OpenFontA, TT_SetFont, TT_CloseFont, TT_ReleaseRastPort");
 
 	expect_ptr_nonnull("test font opened", g_font);
 	if (g_font == NULL) {
@@ -498,8 +498,8 @@ static void test_open_setfont(void)
 	ok = TT_SetFont(&g_rp, g_font);
 	expect_true("TT_SetFont", ok);
 
-	TT_DoneRastPort(&g_rp);
-	expect_true("TT_DoneRastPort after SetFont", TRUE);
+	TT_ReleaseRastPort(&g_rp);
+	expect_true("TT_ReleaseRastPort after SetFont", TRUE);
 
 	/* Re-attach for subsequent suites that share g_font / g_rp. */
 	ok = TT_SetFont(&g_rp, g_font);

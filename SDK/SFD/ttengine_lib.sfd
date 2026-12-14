@@ -1,4 +1,4 @@
-==id $Id: ttengine_lib.sfd 7.0 2005/01/13 12:39:00 krashan Exp krashan $
+==id $Id: ttengine_lib.sfd 7.5 2026/12/14 amigazen Exp $
 ==base _TTEngineBase
 ==basetype struct Library*
 ==libname ttengine.library
@@ -29,7 +29,7 @@ struct TT_Pixmap *TT_GetPixmapA(APTR font, APTR string, ULONG count, struct TagI
 ==varargs
 struct TT_Pixmap *TT_GetPixmap(APTR font, APTR string, ULONG count, ...) (a1,a2,d0,a0)
 VOID TT_FreePixmap(struct TT_Pixmap *pixmap) (a0)
-VOID TT_DoneRastPort(struct RastPort *rp) (a1)
+VOID TT_ReleaseRastPort(struct RastPort *rp) (a1)
 ==version 6
 APTR TT_AllocRequest() ()
 struct TagItem* TT_RequestA(APTR request, struct TagItem *taglist) (a0,a1)
@@ -41,7 +41,9 @@ STRPTR *TT_ObtainFamilyListA(struct TagItem *taglist) (a0)
 ==varargs
 STRPTR *TT_ObtainFamilyList(...) (a0)
 VOID TT_FreeFamilyList(STRPTR *list) (a0)
-==version 7.4
+==* MorphOS places TT_CharPositions here (LVO -132); keep glyph APIs after it.
+ULONG TT_CharPositions(struct RastPort *rp, APTR string, ULONG count, FLOAT *positions) (a1,a0,d0,a2)
+==version 7.5
 BOOL TT_GetGlyphMetricsA(APTR font, ULONG code, struct TT_GlyphMetrics *out, struct TagItem *taglist) (a0,d0,a1,a2)
 ==varargs
 BOOL TT_GetGlyphMetrics(APTR font, ULONG code, struct TT_GlyphMetrics *out, ...) (a0,d0,a1,a2)

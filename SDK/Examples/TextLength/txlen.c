@@ -149,7 +149,7 @@ int Main (void)
                                       }
                                   }
                               }
-                            TT_DoneRastPort(win->RPort);
+                            TT_ReleaseRastPort(win->RPort);
                             CloseWindow(win);
                           }
                         CloseLibrary(TTEngineBase);

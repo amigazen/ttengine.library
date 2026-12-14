@@ -3,8 +3,8 @@ TABLE OF CONTENTS
 ttengine.library/background
 ttengine.library/font_database
 ttengine.library/TT_AllocRequest
+ttengine.library/TT_CharPositions
 ttengine.library/TT_CloseFont
-ttengine.library/TT_DoneRastPort
 ttengine.library/TT_FreeFamilyList
 ttengine.library/TT_FreeGlyphMap
 ttengine.library/TT_FreePixmap
@@ -16,6 +16,7 @@ ttengine.library/TT_GetKerning
 ttengine.library/TT_GetPixmapA
 ttengine.library/TT_ObtainFamilyListA
 ttengine.library/TT_OpenFontA
+ttengine.library/TT_ReleaseRastPort
 ttengine.library/TT_RequestA
 ttengine.library/TT_SetAttrsA
 ttengine.library/TT_SetFont
@@ -68,6 +69,8 @@ ttengine.library/TT_TextLength
      (V7.4).
    - single-glyph metrics, mono GlyphMap, and pair kerning queries for
      layout engines and diskfont shims (V7.4).
+   - diskfont-compatible embolden/shear and ScaleX/Y / TT_Matrix transforms
+     (V7.4).
 
    CACHE SYSTEM
 
@@ -83,6 +86,11 @@ ttengine.library/TT_TextLength
 
    HISTORY
 
+   V7.5 (2026-12-14)
+     - MorphOS ABI course-correct (unreleased 7.4): CharPositions LVO -132;
+       PrintMode/DestAlpha tag IDs reserved; amigazen tags at 0x6EDA0040+;
+       TT_ReleaseRastPort is canonical (TT_DoneRastPort MorphOS alias).
+
    V7.3 (2026-07-14)
      - SAS/C AmigaOS 3.x / 68020 build path.
      - Antialiased glyph loads use FT_LOAD_TARGET_NORMAL (not mono target).
@@ -93,6 +101,10 @@ ttengine.library/TT_TextLength
      - TT_FontMemory / TT_FontMemorySize / TT_FaceIndex open SFNT from RAM.
      - TT_GetGlyphMetricsA, TT_GetGlyphMapA / TT_FreeGlyphMap, TT_GetKerning.
      - TT_SoftStyle_Bolded (cached algorithmic smear bold).
+     - TT_ScaleY, TT_EmboldenX/Y, TT_ShearSin/Cos, TT_Matrix (diskfont-style
+       algorithmic embolden/shear and affine transform; ScaleX wired to matrix).
+     - MS Symbol fonts (Wingdings/Webdings): Symbol cmap preferred; Latin-1
+       bytes map with code|0xF000 for A-Z typing and previews.
      - Faster AA path: blend LUT, shared ARGB buffer pool, direct BGRA32 /
        ARGB32 / RGBA32 framebuffer blit where the RastPort allows it.
 
@@ -155,6 +167,10 @@ ttengine.library/TT_TextLength
      SMOOTHBIG - controls antialiasing of big sizes. Any sizes bigger or
        equal to SMOOTHBIG will be antialiased. Note: can be overriden by
        application. Default value is 18.
+     FIXED - 1 if the face is monospaced, 0 if proportional. Used by
+       TTRQ_FixedWidthOnly and the requester fixed-width filter. When omitted
+       the engine probes post.isFixedPitch at init so the filter matches
+       TT_FontFixedWidth.
 
      Every FILE is automatically added to the nearest FAMILY defined above
      in the database file. Every ALIAS or FILE placed before the first
@@ -230,34 +246,29 @@ ttengine.library/TT_TextLength
    SEE ALSO
        TT_OpenFontA()
 
-ttengine.library/TT_DoneRastPort             ttengine.library/TT_DoneRastPort
+ttengine.library/TT_ReleaseRastPort             ttengine.library/TT_ReleaseRastPort
 
    NAME
-       TT_DoneRastPort -- Releases TTEngine resources associated to a
-         RastPort. (V5)
+       TT_ReleaseRastPort -- Free TTEngine's private state for a RastPort. (V5)
+         (MorphOS name TT_DoneRastPort is a header alias for the same LVO)
 
    SYNOPSIS
-       TT_DoneRastPort (rastport)
-                        A1
+       TT_ReleaseRastPort (rastport)
+                           A1
 
-       VOID TT_DoneRastPort (struct RastPort*);
+       VOID TT_ReleaseRastPort (struct RastPort*);
 
    FUNCTION
-       Frees internal TTEngine resources associated with a RastPort.
-       TTEngine creates rendering environment for every RastPort at first
-       call of TT_SetFont() or TT_SetAttrs() for this RastPort. You should
-       free this environment before disposing RastPort (typically before
-       closing a window or screen). Leaving rendering environment not freed
-       has two drawbacks. Firstly it causes memory leak, this memory is
-       recovered however when ttengine.library is expunged. Secondly it is
-       possible that a new RastPort will be created at the same address as
-       disposed one. Then TTEngine will not create new rendering context but
-       use old instead, which can lead to some unexpected behaviour.
+       graphics.library text is OpenFont / SetFont / Text / CloseFont —
+       the RastPort is not Obtained or Released. TTEngine mirrors that
+       for drawing, but also keeps a side table of render envs keyed by
+       RastPort pointer. This call frees that entry (pixmap, blend
+       buffer). It does not free the RastPort.
+
+       Call before CloseWindow / CloseScreen / DeleteLayer. NULL is safe.
 
    INPUTS
-       rastport - pointer to RastPort. Rendering environment for this
-         RastPort will be disposed. Can be NULL, in the case function does
-         nothing.
+       rastport - RastPort used with TT_SetFont / TT_Text, or NULL.
 
    RESULT
        none
@@ -265,21 +276,19 @@ ttengine.library/TT_TextLength
    EXAMPLE
        font = TT_OpenFont( /* tags */ );
        window = OpenWindowTags(NULL, /* tags */);
-       TT_SetFont(rport, font);   /* environment is created here */
-       TT_SetAttrs(rport, TT_Window, window, /* ... */);
-
-       /* you can call TT_SetAttrs() and TT_SetFont() as many times */
-       /* as you want */
-
-       TT_DoneRastPort(rport);   /* environment is disposed */
-       CloseWindow(window);      /* RastPort is disposed */
+       TT_SetFont(rport, font);
+       TT_Text(rport, "Hi", 2);
+       TT_ReleaseRastPort(rport);  /* free env; not CloseFont */
+       TT_CloseFont(font);
+       CloseWindow(window);
 
    NOTES
-
-   BUGS
+       Not ObtainPen/ReleasePen. Headers #define TT_DoneRastPort to
+       TT_ReleaseRastPort for MorphOS source compatibility (same LVO).
 
    SEE ALSO
-       TT_SetAttrsA(), TT_SetFont()
+       TT_SetFont(), TT_CloseFont(), graphics.library/SetFont(),
+       graphics.library/CloseFont()
 
 ttengine.library/TT_FreeFamilyList         ttengine.library/TT_FreeFamilyList
 
@@ -1013,7 +1022,7 @@ ttengine.library/TT_TextLength
                   {
                      /* use the font */
                   }
-                TT_DoneRastPort(rp);
+                TT_ReleaseRastPort(rp);
              }
            TT_CloseFont(font);
          }
@@ -1121,6 +1130,18 @@ ttengine.library/TT_TextLength
          TT_SoftStyle_Bolded (V7.4) - algorithmic smear bold. Gray coverage
            is widened and cached as one composite glyph; combine with other
            soft styles via OR.
+
+       TT_EmboldenX / TT_EmboldenY (V7.4) - 16.16 fraction of the em (same
+         encoding as diskfont OT_EmboldenX/Y). Non-zero values request
+         synthetic bold (gray: cached smear; mono: FT_GlyphSlot_Embolden).
+
+       TT_ShearSin / TT_ShearCos (V7.4) - 16.16 shear factors matching
+         diskfont OT_ShearSin/Cos. Combined with ScaleX/ScaleY into the
+         render matrix unless TT_Matrix is set.
+
+       TT_Matrix (V7.4) - pointer to struct TT_MatrixData (four 16.16
+         values). When non-NULL, overrides ScaleX/ScaleY/ShearSin/ShearCos.
+         NULL clears the override and rebuilds from scale/shear.
 
        TT_Foreground - allows for using direct RGB value of foreground color
          instead of RastPort 'A' pen. On LUT screens this tag will be

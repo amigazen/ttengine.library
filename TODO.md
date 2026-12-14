@@ -45,6 +45,8 @@ raster/metrics policy outside TTEngine. Prefer these over shim-side FreeType.
 - [x] `TT_GetGlyphMetricsA` — bearings/advance/bbox without allocating a bitmap
 - [x] `TT_GetKerning` — pair adjustment at current size (pixels)
 - [x] `TT_FontMemory` / `TT_FontMemorySize` / `TT_FaceIndex` — open SFNT from RAM (V7.4)
-- [ ] `TT_Matrix` (2×2 16.16) and/or `TT_Rotate` / `TT_Shear` convenience attrs
-- [ ] `TT_EmboldenX` / `TT_EmboldenY` — synthetic bold beyond soft-style smear
-- [ ] `TT_ScaleY` — pair with existing `TT_ScaleX`
+- [x] `TT_Matrix` (2×2 16.16) — overrides ScaleX/Y + ShearSin/Cos when set
+- [x] `TT_EmboldenX` / `TT_EmboldenY` — 16.16 em fraction (gray smear / mono Embolden)
+- [x] `TT_ScaleY` — pair with existing `TT_ScaleX`
+- [x] `TT_ShearSin` / `TT_ShearCos` — diskfont OT_Shear* encoding
+- [ ] `TT_Rotate` convenience attr (degrees → matrix) if callers need it

@@ -262,7 +262,7 @@ int main (void)
                                       }
                                   }
                               }
-                             TT_DoneRastPort(rp);
+                             TT_ReleaseRastPort(rp);
                             CloseWindow(win);
                           }
                       }

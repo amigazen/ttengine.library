@@ -157,12 +157,13 @@
 	__asm volatile ("jsr a6@(-90:W);" : "+r"(b), "=r"(r) : "r"(p0) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
 })
 
-#define TT_DoneRastPort(rp)    \
+#define TT_ReleaseRastPort(rp)    \
 ({  \
 	register void *b __asm("a6") = TTEngineBase;  \
 	register struct RastPort *p0 __asm("a1") = (rp);   \
 	__asm volatile ("jsr a6@(-96:W);" : "+r"(b), "=r"(r) : "r"(p0) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
 })
+#define TT_DoneRastPort TT_ReleaseRastPort
 
 /*--- functions in V6 or higher --- */
 #define TT_AllocRequest()    \
@@ -223,6 +224,61 @@
 	register void *b __asm("a6") = TTEngineBase;  \
 	register STRPTR *p0 __asm("a0") = (list);   \
 	__asm volatile ("jsr a6@(-126:W);" : "+r"(b), "=r"(r) : "r"(p0) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
+})
+
+/* MorphOS CharPositions (LVO -132) */
+#define TT_CharPositions(rp, string, count, positions)    \
+({  \
+	register void *b __asm("a6") = TTEngineBase;  \
+	register struct RastPort *p0 __asm("a1") = (rp);   \
+	register APTR p1 __asm("a0") = (string);   \
+	register ULONG p2 __asm("d0") = (count);   \
+	register FLOAT *p3 __asm("a2") = (positions);   \
+	register APTR r __asm("d0");   \
+	__asm volatile ("jsr a6@(-132:W);" : "+r"(b), "=r"(r) : "r"(p0), "r"(p1), "r"(p2), "r"(p3) : "d0", "d1", "a0", "a1", "a2", "fp0", "fp1", "cc", "memory");    \
+	r;   \
+})
+
+/* amigazen glyph APIs after MorphOS CharPositions */
+#define TT_GetGlyphMetricsA(font, code, out, taglist)    \
+({  \
+	register void *b __asm("a6") = TTEngineBase;  \
+	register APTR p0 __asm("a0") = (font);   \
+	register ULONG p1 __asm("d0") = (code);   \
+	register struct TT_GlyphMetrics *p2 __asm("a1") = (out);   \
+	register struct TagItem *p3 __asm("a2") = (taglist);   \
+	register APTR r __asm("d0");   \
+	__asm volatile ("jsr a6@(-138:W);" : "+r"(b), "=r"(r) : "r"(p0), "r"(p1), "r"(p2), "r"(p3) : "d0", "d1", "a0", "a1", "a2", "fp0", "fp1", "cc", "memory");    \
+	r;   \
+})
+
+#define TT_GetKerning(font, code1, code2)    \
+({  \
+	register void *b __asm("a6") = TTEngineBase;  \
+	register APTR p0 __asm("a0") = (font);   \
+	register ULONG p1 __asm("d0") = (code1);   \
+	register ULONG p2 __asm("d1") = (code2);   \
+	register APTR r __asm("d0");   \
+	__asm volatile ("jsr a6@(-144:W);" : "+r"(b), "=r"(r) : "r"(p0), "r"(p1), "r"(p2) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
+	r;   \
+})
+
+#define TT_GetGlyphMapA(font, code, taglist)    \
+({  \
+	register void *b __asm("a6") = TTEngineBase;  \
+	register APTR p0 __asm("a0") = (font);   \
+	register ULONG p1 __asm("d0") = (code);   \
+	register struct TagItem *p2 __asm("a1") = (taglist);   \
+	register APTR r __asm("d0");   \
+	__asm volatile ("jsr a6@(-150:W);" : "+r"(b), "=r"(r) : "r"(p0), "r"(p1), "r"(p2) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
+	r;   \
+})
+
+#define TT_FreeGlyphMap(map)    \
+({  \
+	register void *b __asm("a6") = TTEngineBase;  \
+	register struct TT_GlyphMap *p0 __asm("a0") = (map);   \
+	__asm volatile ("jsr a6@(-156:W);" : "+r"(b), "=r"(r) : "r"(p0) : "d0", "d1", "a0", "a1", "fp0", "fp1", "cc", "memory");    \
 })
 
 

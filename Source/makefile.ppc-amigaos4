@@ -22,7 +22,7 @@ LDFLAGS = -nostartfiles
 LIBS = -lm
 
 FT2_INCLUDE = ft2_include/
-FTOBJS = ftbase.o sfnt.o smooth.o raster.o truetype.o ftinit.o ftsystem.o ftglyph.o
+FTOBJS = ftbase.o sfnt.o smooth.o raster.o truetype.o ftinit.o ftsystem.o ftglyph.o ftsynth.o
 TTOBJS = lib_os4_68kstubs.o lib_header.o lib.o lib_cache.o lib_blend.o lib_req.o isotables.o getnextchar.o lib_famlist.o
 CRHOBJS = crhook_bgra32.o
 

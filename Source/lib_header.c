@@ -5,10 +5,10 @@
 #define __NOLIBBASE__
 
 #define VERSION         7
-#define REVISION        4
+#define REVISION        5
 
-#define COMPDATE        "23.11.2026"
-#define VERS            "7.4"
+#define COMPDATE        "14.12.2026"
+#define VERS            "7.5"
 
 #include <proto/exec.h>
 #include <exec/resident.h>
@@ -109,12 +109,13 @@ APTR FuncTable[] =
   (APTR)tt_TextFit,
   (APTR)tt_GetPixmapA,
   (APTR)tt_FreePixmap,
-  (APTR)tt_DoneRastPort,
+  (APTR)tt_ReleaseRastPort,
   (APTR)tt_AllocRequest,
   (APTR)tt_RequestA,
   (APTR)tt_FreeRequest,
 	(APTR)tt_ObtainFamilyListA,
 	(APTR)tt_FreeFamilyList,
+	(APTR)tt_CharPositions,
 	(APTR)tt_GetGlyphMetricsA,
 	(APTR)tt_GetKerning,
 	(APTR)tt_GetGlyphMapA,
@@ -227,7 +228,7 @@ static void *main_vectors[] = {
         (void *)_TTEngine_TT_GetPixmapA,
         (void *)_TTEngine_TT_GetPixmap,
         (void *)_TTEngine_TT_FreePixmap,
-        (void *)_TTEngine_TT_DoneRastPort,
+        (void *)_TTEngine_TT_ReleaseRastPort,
         (void *)_TTEngine_TT_AllocRequest,
         (void *)_TTEngine_TT_RequestA,
         (void *)_TTEngine_TT_Request,
@@ -235,6 +236,7 @@ static void *main_vectors[] = {
         (void *)_TTEngine_TT_ObtainFamilyListA,
         (void *)_TTEngine_TT_ObtainFamilyList,
         (void *)_TTEngine_TT_FreeFamilyList,
+        (void *)_TTEngine_TT_CharPositions,
         (void *)_TTEngine_TT_GetGlyphMetricsA,
         (void *)_TTEngine_TT_GetKerning,
         (void *)_TTEngine_TT_GetGlyphMapA,
@@ -356,5 +358,20 @@ __ASM__ __SAVE_DS__ struct TTEngineBase *LibInit (__REG__(a0, APTR seglist),
   return rval;
 }
 
+#endif
+
+/* SAS/C NOSTARTUP libraries: scmieee.lib / sc.lib may reference these.
+ * A shared library must not exit or honour Ctrl-C. */
+#ifdef __SASC
+void __stdargs _XCEXIT(long code)
+{
+	(void)code;
+}
+void __regargs __chkabort(void)
+{
+}
+void __regargs _CXBRK(void)
+{
+}
 #endif
 

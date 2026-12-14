@@ -27,17 +27,14 @@ static void setup_local_env(struct TTEngineBase *ttb, struct RenderEnv *lre,
 	lre->re_Encoding = GetTagData(TT_Encoding, TT_Encoding_Default, taglist);
 	lre->re_CustomEncTable = NULL;
 	lre->re_Transparency = 0;
-	lre->re_SoftStyle = GetTagData(TT_SoftStyle, TT_SoftStyle_None, taglist);
-	lre->re_Matrix.xx = 0x00010000;
-	lre->re_Matrix.xy = 0;
-	lre->re_Matrix.yx = 0;
-	lre->re_Matrix.yy = 0x00010000;
-	lre->re_ForceFixed = GetTagData(TT_ForceFixedWidth, 0, taglist);
+	init_style_defaults(lre);
 	lre->re_Pixmap = NULL;
 	lre->re_PixmapSize = 0;
 	lre->re_RenderBuffer = NULL;
 	lre->re_RendBufSize = 0;
 	lre->re_GammaCf = ttb->ttb_DefGamma;
+
+	apply_style_tags(ttb, lre, taglist);
 
 	use_mono = force_mono;
 	if (!use_mono && lre->re_Antialias == TT_Antialias_Off)
@@ -96,14 +93,12 @@ __ASM__ __SAVE_DS__ BOOL tt_GetGlyphMetricsA(
 	struct RenderEnv lre;
 	struct CachedBitmap *cb;
 	ULONG index;
-	FT_Face face;
 
 	if (font == NULL || out == NULL)
 		return FALSE;
 
 	setup_local_env(ttb, &lre, font, taglist, FALSE);
-	face = lre.re_LoadedFont->lf_Face;
-	index = FT_Get_Char_Index(face, code);
+	index = tte_char_index(lre.re_LoadedFont, code);
 	cb = get_glyph_bitmap(ttb, &lre, index);
 	if (cb == NULL)
 		return FALSE;
@@ -160,8 +155,8 @@ __ASM__ __SAVE_DS__ LONG tt_GetKerning(
 	face = ((struct LoadedFont *)font)->lf_Face;
 	if (!FT_HAS_KERNING(face))
 		return 0;
-	g1 = FT_Get_Char_Index(face, code1);
-	g2 = FT_Get_Char_Index(face, code2);
+	g1 = tte_char_index((struct LoadedFont *)font, code1);
+	g2 = tte_char_index((struct LoadedFont *)font, code2);
 	if (g1 == 0 || g2 == 0)
 		return 0;
 	delta.x = 0;
@@ -206,14 +201,12 @@ __ASM__ __SAVE_DS__ struct TT_GlyphMap *tt_GetGlyphMapA(
 	struct TT_GlyphMap *gm;
 	ULONG index;
 	ULONG bmsize;
-	FT_Face face;
 
 	if (font == NULL)
 		return NULL;
 
 	setup_local_env(ttb, &lre, font, taglist, TRUE);
-	face = lre.re_LoadedFont->lf_Face;
-	index = FT_Get_Char_Index(face, code);
+	index = tte_char_index(lre.re_LoadedFont, code);
 	cb = get_glyph_bitmap(ttb, &lre, index);
 	if (cb == NULL || cb->cb_Bitmap.buffer == NULL)
 		return NULL;

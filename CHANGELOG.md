@@ -4,12 +4,29 @@ All notable changes to ttengine.library are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [7.5] - 2026-12-14
+
+- MorphOS ABI alignment (pre-public 7.4 course-correct):
+  - Reserved MorphOS tags `TT_PrintMode` (`0x6EDA0033`) and `TT_DestAlpha` (`0x6EDA0034` + modes); store/get only (no subpixel/alpha policy yet).
+  - Moved amigazen tags: `TT_FaceIndex`/`Embolden*`/`Shear*`/`Matrix`/`Lut*` to `0x6EDA0040+`.
+  - Added `TT_CharPositions` at LVO `-132` (glyph APIs shift to `-138`…).
+  - `TT_ReleaseRastPort` is the canonical LVO name; `TT_DoneRastPort` is a MorphOS-compatible alias.
+  - Added MorphOS encoding sentinels `TT_Encoding_System` / `TT_Encoding_System_UTF8` and `TT_Transparency_UseRastPort`.
+  - `TT_ScaleX`/`Y` stay IEEE float (original Kraszewski); MorphOS documents ScaleX as 16.16 — do not mix.
+
 ## [7.4] - 2026-11-23
 
 - Added `TT_FontMemory` / `TT_FontMemorySize` / `TT_FaceIndex` to open an SFNT face from a RAM buffer (caller keeps the buffer until the last `TT_CloseFont`).
 - Added `TT_GetGlyphMetricsA`, `TT_GetGlyphMapA` / `TT_FreeGlyphMap`, and `TT_GetKerning` for single-glyph layout (diskfont / fountain-style consumers).
 - Added `TT_SoftStyle_Bolded` (cached algorithmic smear bold).
+- Added `TT_ScaleY`, `TT_EmboldenX` / `TT_EmboldenY`, `TT_ShearSin` / `TT_ShearCos`, and `TT_Matrix` (diskfont-compatible algorithmic style / affine transform on SetAttrs, GetPixmap, and glyph queries).
+- Wired `TT_ScaleX` into the render matrix (IEEE float → FreeType transform).
+- MS Symbol fonts (Wingdings, Webdings, Symbol): prefer Symbol cmap and map Latin-1 bytes with `code|0xF000` so A–Z previews and typing resolve glyphs (Windows-compatible).
 - Faster antialiased path: 32-level blend LUT, shared ARGB render-buffer pool, direct BGRA32 / ARGB32 / RGBA32 framebuffer blit.
+- Probe `post.isFixedPitch` into database `FIXED` at init so `TTRQ_FixedWidthOnly` / requester filter match `TT_FontFixedWidth` when `FIXED=` is missing.
+- Stop centering ascender/descender inside pixel size (kept shifting the baseline up on faces with deep descenders); grow `MaxTop`/`MaxBottom` to cover measured ink.
+- Rename `TT_DoneRastPort` → `TT_ReleaseRastPort` (same LVO; `TT_DoneRastPort` remains a header alias).
+- LUT/planar: `TT_Antialias_On`/`Auto` keep gray coverage and soft-edge via ordered dither; optional `TT_LutPens` / `TT_LutPenCount` pen ramp.
 
 ## [7.3] - 2026-07-14
 

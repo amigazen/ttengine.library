@@ -63,8 +63,9 @@ struct TT_Pixmap *__TT_GetPixmap(__reg("a6") void *, __reg("a1") APTR font, __re
 void __TT_FreePixmap(__reg("a6") void *, __reg("a0") struct TT_Pixmap *pixmap)="\tjsr\t-90(a6)";
 #define TT_FreePixmap(pixmap) __TT_FreePixmap(TTEngineBase, (pixmap))
 
-void __TT_DoneRastPort(__reg("a6") void *, __reg("a1") struct RastPort *rp)="\tjsr\t-96(a6)";
-#define TT_DoneRastPort(rp) __TT_DoneRastPort(TTEngineBase, (rp))
+void __TT_ReleaseRastPort(__reg("a6") void *, __reg("a1") struct RastPort *rp)="\tjsr\t-96(a6)";
+#define TT_ReleaseRastPort(rp) __TT_ReleaseRastPort(TTEngineBase, (rp))
+#define TT_DoneRastPort TT_ReleaseRastPort
 
 /*--- functions in V6 or higher --- */
 APTR __TT_AllocRequest(__reg("a6") void *)="\tjsr\t-102(a6)";

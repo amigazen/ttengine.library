@@ -7,7 +7,7 @@ LIBS = -L/gg/morphos/lib -labox -lc -lsyscall -ldebug
 STRIP = ppc-morphos-strip --remove-section .comment
 
 FT2_INCLUDE = ft2_include/
-FTOBJS = ftbase.o sfnt.o smooth.o raster.o truetype.o ftinit.o ftsystem.o ftglyph.o
+FTOBJS = ftbase.o sfnt.o smooth.o raster.o truetype.o ftinit.o ftsystem.o ftglyph.o ftsynth.o
 TTOBJS = lib_header.o lib.o lib_cache.o lib_blend.o lib_req.o isotables.o getnextchar.o lib_famlist.o
 CRHOBJS = crhook_bgra32.o
 
